@@ -8,7 +8,7 @@ describe("Logic: Middleware & Plugins", () => {
   });
 
   it("should allow middleware to block execution by not calling next()", async () => {
-    const blockingMw = procedure.middleware(() => {
+    const blockingMw = procedure.defineMiddleware(() => {
       return { success: false, message: "Blocked", reason: "UNAUTHORIZED" };
     });
 
@@ -42,8 +42,8 @@ describe("Logic: Middleware & Plugins", () => {
   });
 
   it("should handle nested .use() calls and preserve all context", async () => {
-    const mw1 = procedure.middleware(({ next }) => next({ a: 1 }));
-    const mw2 = procedure.middleware(({ next }) => next({ b: 2 }));
+    const mw1 = procedure.defineMiddleware(({ next }) => next({ a: 1 }));
+    const mw2 = procedure.defineMiddleware(({ next }) => next({ b: 2 }));
 
     const proc = procedure
       .use(mw1)
@@ -55,6 +55,128 @@ describe("Logic: Middleware & Plugins", () => {
 
     const [result] = await proc();
     expect(result).toBe(3);
+  });
+
+  it("middleware can extend input through next({ input })", async () => {
+    const slugify = procedure.defineMiddleware(({ input, next }) =>
+      next({
+        input: { slug: String((input as any).title).toLowerCase().replace(/\s+/g, "-") },
+      }),
+    );
+
+    const proc = procedure.use(slugify).query(async ({ input }) => input);
+
+    const [result, error] = await proc({ title: "Hello World" });
+    expect(error).toBeNull();
+    expect(result).toEqual({ title: "Hello World", slug: "hello-world" });
+  });
+
+  it("middleware can extend ctx and input in a single next() call", async () => {
+    const mw = procedure.defineMiddleware(({ next }) =>
+      next({ ctx: { tenantId: "tenant-9" }, input: { injected: true } }),
+    );
+
+    const proc = procedure.use(mw).query(async ({ ctx, input }) => ({
+      tenantId: (ctx as any).tenantId,
+      injected: (input as any).injected,
+    }));
+
+    const [result, error] = await proc({});
+    expect(error).toBeNull();
+    expect(result).toEqual({ tenantId: "tenant-9", injected: true });
+  });
+
+  it("later middlewares observe input extended by earlier ones", async () => {
+    const seen: unknown[] = [];
+
+    const first = procedure.defineMiddleware(({ next }) =>
+      next({ input: { step: 1 } }),
+    );
+
+    const second = procedure.defineMiddleware(({ input, next }) => {
+      seen.push((input as any).step);
+      return next({ input: { step2: (input as any).step + 1 } });
+    });
+
+    const proc = procedure
+      .use(first)
+      .use(second)
+      .query(async ({ input }) => input);
+
+    const [result, error] = await proc({});
+    expect(error).toBeNull();
+    expect(seen).toEqual([1]);
+    expect(result).toEqual({ step: 1, step2: 2 });
+  });
+
+  it("rejects non-object input extensions", async () => {
+    const invalid = procedure.defineMiddleware(({ next }) =>
+      // @ts-expect-error procedure input is always an object
+      next({ input: ["a", "b"] }),
+    );
+
+    const handlerSpy = vi.fn(async () => "ok");
+    const proc = procedure.use(invalid as any).query(handlerSpy);
+
+    const [result, error] = await proc({ title: "t" });
+    expect(handlerSpy).not.toHaveBeenCalled();
+    expect(result).toBeNull();
+    expect((error as any)?.reason).toBe("INVALID_MIDDLEWARE_INPUT");
+    expect(error?.statusCode).toBe(500);
+  });
+
+  it("mixed payloads merge shorthand ctx fields and input in one call", async () => {
+    const mw = procedure.defineMiddleware(({ next }) =>
+      next({ slugSource: "shorthand", input: { slug: "from-input" } }),
+    );
+
+    const proc = procedure.use(mw).query(async ({ ctx, input }) => ({
+      ctxValue: (ctx as any).slugSource,
+      inputValue: (input as any).slug,
+    }));
+
+    const [result, error] = await proc({ title: "t" });
+    expect(error).toBeNull();
+    expect(result).toEqual({
+      ctxValue: "shorthand",
+      inputValue: "from-input",
+    });
+  });
+
+  it("legacy next({ ... }) payloads still merge into ctx only", async () => {
+    const legacy = procedure.defineMiddleware(({ next }) =>
+      next({ legacyField: "ctx-only" }),
+    );
+
+    const proc = procedure.use(legacy).query(async ({ ctx, input }) => ({
+      ctxValue: (ctx as any).legacyField,
+      inputValue: (input as any).legacyField,
+    }));
+
+    const [result, error] = await proc({});
+    expect(error).toBeNull();
+    expect(result).toEqual({ ctxValue: "ctx-only", inputValue: undefined });
+  });
+
+  it("plugin.onError observes the extended input", async () => {
+    const captured: Record<string, unknown> = {};
+
+    const plugin = {
+      onBefore: ({ next }: any) => next({ input: { slug: "extended" } }),
+      onError: ({ input }: any) => {
+        captured.onError = input;
+      },
+    };
+
+    const proc = procedure.use(plugin).query(async () => ({
+      success: false,
+      message: "nope",
+      reason: "UNEXPECTED_ERROR" as const,
+    }));
+
+    const [, error] = await proc({ title: "t" });
+    expect(error?.message).toBe("nope");
+    expect(captured.onError).toEqual({ title: "t", slug: "extended" });
   });
 
   it("plugin.onError can return an object to override the error response", async () => {
@@ -119,7 +241,7 @@ describe("Logic: Middleware & Plugins", () => {
   });
 
   it("middleware extra args (adapter context) are passed through", async () => {
-    const trackingMw = procedure.middleware(({ ctx, next }, request: any) => {
+    const trackingMw = procedure.defineMiddleware(({ ctx, next }, request: any) => {
       return next({ url: request?.url ?? "unknown" });
     });
 
@@ -170,7 +292,7 @@ describe("Logic: Middleware & Plugins", () => {
     let capturedMutationType: string | undefined;
     let capturedMutationCtxType: string | undefined;
 
-    const mw = procedure.middleware(({ ctx, type, next }) => {
+    const mw = procedure.defineMiddleware(({ ctx, type, next }) => {
       if (type === "query") {
         capturedQueryType = type;
         capturedQueryCtxType = ctx.type;
@@ -196,7 +318,7 @@ describe("Logic: Middleware & Plugins", () => {
   it("supports tenant checking and auto-injection on mutations while bypassing queries", async () => {
     const availableTenants = [{ id: "tenant-1", name: "Main Organization" }];
 
-    const tenantMw = procedure.middleware(async ({ ctx, input, type, next }) => {
+    const tenantMw = procedure.defineMiddleware(async ({ ctx, input, type, next }) => {
       // Queries don't require tenant selection
       if (type === "query") {
         return next();

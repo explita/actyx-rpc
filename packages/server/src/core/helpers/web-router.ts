@@ -222,7 +222,17 @@ export function webRouter(
       }
 
       // Execute procedure resolver. Passing `req` and `options`
-      const [result, error] = await resolvedFn(input, req, options);
+      const callScope: {
+        req: Request;
+        context: any;
+        rateLimitHeaders?: Record<string, string>;
+      } = { req, context: options };
+      const [result, error] = await resolvedFn.call(
+        callScope,
+        input,
+        req,
+        options,
+      );
 
       if (error) {
         parseFrameworkError(error);
@@ -234,17 +244,34 @@ export function webRouter(
         const status = error.statusCode || 500;
         return new Response(JSON.stringify(error), {
           status,
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            ...callScope.rateLimitHeaders,
+            "Content-Type": "application/json",
+          },
         });
       }
 
       if (result instanceof Response) {
-        return result;
+        if (!callScope.rateLimitHeaders) {
+          return result;
+        }
+        const headers = new Headers(result.headers);
+        for (const [k, v] of Object.entries(callScope.rateLimitHeaders)) {
+          headers.set(k, v);
+        }
+        return new Response(result.body, {
+          status: result.status,
+          statusText: result.statusText,
+          headers,
+        });
       }
 
       return new Response(JSON.stringify(result), {
         status: 200,
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          ...callScope.rateLimitHeaders,
+          "Content-Type": "application/json",
+        },
       });
     } catch (err: any) {
       parseFrameworkError(err);

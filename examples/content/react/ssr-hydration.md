@@ -32,20 +32,66 @@ With Actyx Hydration:
 
 ## 1. Next.js App Router (Server Components)
 
-In Next.js App Router, prefetch directly in your Server Component (`page.tsx` or `layout.tsx`) and wrap client children:
+In Next.js App Router, you have **two ways** to prefetch queries in a Server Component (`page.tsx` or `layout.tsx`) and hydrate them into `<HydrationBoundary>` (from `@explita/actyx-rpc-react`):
+
+### Approach A: `createServerClient` via `@explita/actyx-rpc-react/server` (Recommended)
+
+`createServerClient(appRouter)` wraps your server router in a `Proxy` backed by a per-request `React.cache(() => new QueryClient())` instance. It exposes `.prefetch()`, `.prefetchInfinite()`, `.getQueryKey()`, `.queryClient`, and `.dehydrate()` while keeping direct `await serverRpc.todos.getOne(id)` calls working — and **automatically generates the exact same query keys** as `rpc.todos.*` on the client (including the `"infinite"` suffix for infinite queries when `queryKey` is omitted).
+
+> [!IMPORTANT]
+> Always import `createServerClient`, `QueryClient`, and `dehydrate` from **`@explita/actyx-rpc-react/server`** inside Server Components (not from the root `@explita/actyx-rpc-react` entry, which includes React Context providers for client components). Import `<HydrationBoundary>` from `@explita/actyx-rpc-react`.
+
+```tsx
+// lib/rpc/server.ts
+import { createServerClient } from "@explita/actyx-rpc-react/server";
+import { appRouter } from "@/lib/rpc/router";
+
+export const serverRpc = createServerClient(appRouter);
+```
 
 ```tsx
 // app/todos/page.tsx (Server Component)
-import { QueryClient, dehydrate, HydrationBoundary } from "@explita/actyx-rpc-react";
+import { HydrationBoundary } from "@explita/actyx-rpc-react";
+import { serverRpc } from "@/lib/rpc/server";
+import { TodosClientView } from "./todos-client-view";
+
+export default async function TodosPage() {
+  // Prefetch regular and infinite queries directly on the server
+  await Promise.all([
+    serverRpc.todos.list.prefetch(undefined, { status: "active" }),
+    serverRpc.todos.feed.prefetchInfinite({ initialPageParam: 1 }, { limit: 20 }),
+    serverRpc.health.prefetch(),
+  ]);
+
+  return (
+    <HydrationBoundary state={serverRpc.dehydrate()}>
+      <TodosClientView />
+    </HydrationBoundary>
+  );
+}
+```
+
+You can also pass `{ queryKey, staleTime, unwrap, client }` as the first argument to `.prefetch(opts, ...args)` / `.prefetchInfinite(opts, ...args)` (pass `undefined` when you have procedure args but no custom options), or call procedures directly (`await serverRpc.todos.getOne({ id })`).
+
+### Approach B: Manual `QueryClient` + `prefetchQuery`
+
+When you prefer explicit control over the `QueryClient` lifecycle or need to prefetch non-router/custom keys, create a per-request `QueryClient` from `@explita/actyx-rpc-react/server` and call `queryClient.prefetchQuery(...)`:
+
+```tsx
+// app/todos/page.tsx (Server Component)
+import { HydrationBoundary } from "@explita/actyx-rpc-react";
+import { QueryClient, dehydrate } from "@explita/actyx-rpc-react/server";
 import { appRouter } from "@/lib/rpc/router";
 import { TodosClientView } from "./todos-client-view";
 
 export default async function TodosPage() {
   const queryClient = new QueryClient();
 
-  // Prefetch queries on the server (calls router procedures directly)
+  // Prefetch queries on the server (keys must match what client hooks use)
   await Promise.all([
-    queryClient.prefetchQuery(["todos", "list"], () => appRouter.todos.list()),
+    queryClient.prefetchQuery(["todos", "list", { status: "active" }], () =>
+      appRouter.todos.list({ status: "active" }),
+    ),
     queryClient.prefetchQuery(["health"], () => appRouter.health()),
   ]);
 
@@ -67,7 +113,9 @@ import { rpc } from "@/lib/rpc/client";
 
 export function TodosClientView() {
   // Renders immediately with prefetched data — no loading skeleton flash!
-  const { data: todos, isLoading } = rpc.todos.list.useQuery();
+  const { data: todos, isLoading } = rpc.todos.list.useQuery({
+    input: { status: "active" },
+  });
 
   return (
     <ul>
@@ -215,12 +263,15 @@ export function TodosList() {
 }
 ```
 
-### Pattern 2: Passing `unwrap: true` to `prefetchQuery`
+### Pattern 2: Passing `unwrap: true` to `prefetchQuery` or `serverRpc.*.prefetch`
 
-Alternatively, pass `unwrap: true` directly to `queryClient.prefetchQuery`:
+Alternatively, pass `unwrap: true` directly to `serverRpc.*.prefetch` or `queryClient.prefetchQuery`:
 
 ```tsx
-// Server Component / Loader
+// With createServerClient:
+await serverRpc.todos.list.prefetch({ unwrap: true });
+
+// Or with manual QueryClient:
 await queryClient.prefetchQuery(
   ["todos", "list"],
   () => appRouter.todos.list(),

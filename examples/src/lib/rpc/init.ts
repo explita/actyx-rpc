@@ -3,6 +3,7 @@ import { redirect } from "next/navigation";
 import { nextAdapter, type NextAdapter } from "@/dist/adapters/next";
 
 export const procedure = createProcedure({
+  inputMode: "form",
   createContext: async (_, req, c) => {
     const next = await nextAdapter();
 

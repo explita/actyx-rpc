@@ -20,6 +20,7 @@ export type BuiltinFailureReason =
   | "CIRCUIT_OPEN"
   | "RATE_LIMITED"
   | "BAD_REQUEST"
+  | "CONFLICT"
   | "NOT_FOUND"
   | "STREAM_BATCH_UNSUPPORTED"
   | "CLIENT_ERROR"
@@ -1883,6 +1884,25 @@ export type UseSSEOpts<
    * @default 3000
    */
   retryDelay?: WindowTime;
+
+  /**
+   * HTTP method used to open the SSE request (`"POST"` supports large JSON payloads/histories).
+   * @default "GET"
+   */
+  method?: "GET" | "POST";
+
+  /**
+   * Request body sent when `method` is `"POST"`.
+   * Plain objects are JSON-serialized with `Content-Type: application/json`.
+   */
+  body?: unknown;
+
+  /**
+   * Whether to reconnect after the server finishes the stream gracefully (`done: true`).
+   * Finite streams (like LLM responses) finish cleanly when `false`.
+   * @default false
+   */
+  reconnectOnClose?: boolean;
 };
 
 /**

@@ -349,5 +349,21 @@ describe("Core: Web Route Handler", () => {
     expect(error.reason).toBe("VALIDATION_ERROR");
     expect(error.statusCode).toBe(400);
   });
+
+  it("should expose ambient context via procedure.context() inside handler stack and throw outside", async () => {
+    expect(() => procedure.context()).toThrow(/No active procedure context/);
+
+    async function readUserFromService() {
+      return procedure.context().userId;
+    }
+
+    const proc = procedure.query(async () => {
+      return await readUserFromService();
+    });
+
+    const [res, err] = await proc();
+    expect(err).toBeNull();
+    expect(res).toBe("user_1");
+  });
 });
 

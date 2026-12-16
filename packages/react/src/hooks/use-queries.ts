@@ -18,7 +18,7 @@ import {
   UseQueriesItem,
 } from "../types/main.js";
 import { ErrorResponse } from "../types/main.js";
-import { parseWindow } from "../lib/utils.js";
+import { normalizeKey, parseWindow } from "../lib/utils.js";
 import { QueryState } from "../types/query-client.js";
 
 /**
@@ -341,7 +341,7 @@ export function useQueries(
     .join(",");
   const keysRef = useRef<string[]>([]);
   const stableKeys = useMemo(() => {
-    const keys = queries.map((q) => (q.queryKey || []).map(String).join("|"));
+    const keys = queries.map((q) => normalizeKey(q.queryKey));
     const changed =
       keys.length !== keysRef.current.length ||
       keys.some((k, i) => k !== keysRef.current[i]);

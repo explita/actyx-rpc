@@ -5,13 +5,14 @@ import { AsyncLocalStorage } from "node:async_hooks";
  * procedure call (and any nested calls it makes).  Populated by
  * `handlerResolver` before invoking the handler.
  *
- * @internal – consume via `getContext()` or `procedure.context` instead.
+ * @internal – consume via `getContext()` or `procedure.context()` instead.
  */
 export const rpcStorage = new AsyncLocalStorage<any>();
 
 export type HttpContext = {
   req?: Request;
   context?: any;
+  rateLimitHeaders?: Record<string, string>;
 };
 
 /**

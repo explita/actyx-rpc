@@ -97,11 +97,15 @@ Set a maximum execution duration boundary on your query.
 
 ```ts
 const fetchLargeData = procedure
-  .timeout({ ms: 2000 }) // Abort and fail if it takes longer than 2 seconds
-  .query(async () => {
-    return await heavyTask();
+  .timeout({ ms: 2000 }) // Abort ctx.signal and fail if it takes longer than 2 seconds
+  .query(async ({ ctx }) => {
+    return await heavyTask({ signal: ctx.signal });
   });
 ```
+
+### `ctx.signal` (`AbortSignal`)
+
+Every procedure receives an `AbortSignal` at `ctx.signal` (also accessible via `procedure.context().signal`). It automatically aborts when `.timeout()` fires or when the incoming HTTP/SSE `Request` disconnects (`req.signal`), and `.retry()` stops retrying immediately once aborted.
 
 ### Timeout Options
 

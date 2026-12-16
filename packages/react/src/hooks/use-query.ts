@@ -23,7 +23,7 @@ import {
 import { useClientFilter } from "./use-client-filter.js";
 import { globalRequestManager } from "../lib/request-manager.js";
 import { useQueryClient } from "../provider.js";
-import { parseWindow } from "../lib/utils.js";
+import { normalizeKey, parseWindow } from "../lib/utils.js";
 import { Timeout } from "../types/misc.js";
 import { QueryState } from "../types/query-client.js";
 
@@ -304,11 +304,7 @@ export function useQuery<
       : "";
 
   const queryKey = resolvedOpts.queryKey
-    ? resolvedOpts.queryKey
-        .map((i: any) =>
-          typeof i === "object" && i !== null ? JSON.stringify(i) : String(i),
-        )
-        .join("|")
+    ? normalizeKey(resolvedOpts.queryKey)
     : serializedInput || serializedExtraArgs
       ? `__local__${localId}|${[serializedInput, serializedExtraArgs].filter(Boolean).join("|")}`
       : `__local__${localId}`;
@@ -407,19 +403,22 @@ export function useQuery<
       typeof resolvedOpts?.initialData === "function"
         ? resolvedOpts.initialData()
         : resolvedOpts?.initialData;
-    queryClient.setQueryState(
-      queryKey,
-      {
-        data: resolvedInitialData as Unwrap<TOutput, TUnwrap> | undefined,
-        error: undefined,
-        isFetching: false,
-        isError: false,
-        isSuccess: resolvedInitialData !== undefined,
-        updatedAt: resolvedInitialData ? Date.now() : undefined,
-        isFetched: resolvedInitialData !== undefined,
-      },
-      { silent: true },
-    );
+
+    if (enabled || resolvedInitialData !== undefined) {
+      queryClient.setQueryState(
+        queryKey,
+        {
+          data: resolvedInitialData as Unwrap<TOutput, TUnwrap> | undefined,
+          error: undefined,
+          isFetching: false,
+          isError: false,
+          isSuccess: resolvedInitialData !== undefined,
+          updatedAt: resolvedInitialData ? Date.now() : undefined,
+          isFetched: resolvedInitialData !== undefined,
+        },
+        { silent: true },
+      );
+    }
   }
 
   const subscribe = useCallback(

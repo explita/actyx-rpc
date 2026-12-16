@@ -156,6 +156,35 @@ Now `input.cursor` on the server and `pageParam` on the client are both typed as
 
 ---
 
+## 3. Registering a Global Response Contract (`RegisterResponse`)
+
+By default, `.query()` and `.mutation()` handlers can return any object or value. If your API standardizes on an envelope (for example `{ success: boolean; data?: unknown; message?: string }`), register `RegisterResponse` to enforce it across every procedure at compile time:
+
+```ts
+// types/actyx-rpc.d.ts
+declare global {
+  namespace ActyxRPC {
+    interface RegisterResponse {
+      response: {
+        success: boolean;
+        data?: unknown;
+        message?: string;
+      };
+      // Optional per-procedure overrides:
+      // query: { success: boolean; data: unknown };
+      // mutation: { success: boolean; message?: string };
+    }
+  }
+}
+
+export {};
+```
+
+- Setting `response` applies to both `.query()` and `.mutation()`.
+- Setting `query` or `mutation` overrides `response` for that procedure type individually.
+
+---
+
 ## Module Augmentation Alternative
 
 If your project does not use ambient `declare global`, you can augment the `@explita/actyx-rpc` package directly:

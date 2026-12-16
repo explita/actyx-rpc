@@ -24,7 +24,7 @@ import type {
 } from "../types/main.js";
 import { useQueryClient } from "../provider.js";
 import { globalRequestManager } from "../lib/request-manager.js";
-import { parseWindow } from "../lib/utils.js";
+import { normalizeKey, parseWindow } from "../lib/utils.js";
 import { Timeout } from "../types/misc.js";
 import type { QueryState } from "../types/query-client.js";
 import { useClientFilter } from "./use-client-filter.js";
@@ -174,7 +174,7 @@ export function usePaginatedQuery<
   const localId = useId();
 
   const queryKey = opts?.queryKey
-    ? opts.queryKey.map(String).join("|")
+    ? normalizeKey(opts.queryKey)
     : `__local_pag__${localId}`;
 
   const queryDefaults = queryClient.getQueryDefaults(queryKey);
@@ -290,55 +290,64 @@ export function usePaginatedQuery<
     typeof existingData === "object" &&
     Array.isArray((existingData as any).pages);
 
-  if (existingState?.isSuccess && existingData && !hasValidInfData) {
-    const liftedData = {
-      pages: [existingData],
-      pageParams: [initialPageParam].filter(Boolean) as (string | number)[],
-    };
-    queryClient.setQueryState(
-      queryKey,
-      {
-        data: liftedData,
-        error: undefined,
-        isFetching: false,
-        isError: false,
-        isSuccess: true,
-        updatedAt: existingState.updatedAt || Date.now(),
-        isFetched: true,
-      },
-      { silent: true },
-    );
-  } else if (
-    !queryClient.getQueryState(queryKey) &&
-    existingState &&
-    hasValidInfData
-  ) {
-    queryClient.setQueryState(
-      queryKey,
-      {
-        ...existingState,
-      },
-      { silent: true },
-    );
-  } else if (!existingState || !hasValidInfData) {
-    const resolvedInitialData =
-      typeof initialData === "function" ? initialData() : initialData;
-    queryClient.setQueryState(
-      queryKey,
-      {
-        data: resolvedInitialData || {
-          pages: [],
-          pageParams: [initialPageParam].filter(Boolean),
+  const resolvedInitialData =
+    typeof initialData === "function" ? initialData() : initialData;
+
+  const hasInitialData =
+    resolvedInitialData !== undefined &&
+    resolvedInitialData !== null &&
+    Array.isArray((resolvedInitialData as any).pages) &&
+    (resolvedInitialData as any).pages.length > 0;
+
+  if (enabled || hasInitialData || !!existingState) {
+    if (existingState?.isSuccess && existingData && !hasValidInfData) {
+      const liftedData = {
+        pages: [existingData],
+        pageParams: [initialPageParam].filter(Boolean) as (string | number)[],
+      };
+      queryClient.setQueryState(
+        queryKey,
+        {
+          data: liftedData,
+          error: undefined,
+          isFetching: false,
+          isError: false,
+          isSuccess: true,
+          updatedAt: existingState.updatedAt || Date.now(),
+          isFetched: true,
         },
-        error: undefined,
-        isFetching: false,
-        isError: false,
-        isSuccess: !!resolvedInitialData,
-        updatedAt: resolvedInitialData ? Date.now() : undefined,
-        isFetched: !!resolvedInitialData,
-      },
-      { silent: true },
-    );
+        { silent: true },
+      );
+    } else if (
+      !queryClient.getQueryState(queryKey) &&
+      existingState &&
+      hasValidInfData
+    ) {
+      queryClient.setQueryState(
+        queryKey,
+        {
+          ...existingState,
+        },
+        { silent: true },
+      );
+    } else if (!existingState || !hasValidInfData) {
+      queryClient.setQueryState(
+        queryKey,
+        {
+          data: resolvedInitialData || {
+            pages: [],
+            pageParams: [initialPageParam].filter(Boolean),
+          },
+          error: undefined,
+          isFetching: false,
+          isError: false,
+          isSuccess: !!resolvedInitialData,
+          updatedAt: resolvedInitialData ? Date.now() : undefined,
+          isFetched: !!resolvedInitialData,
+        },
+        { silent: true },
+      );
+    }
   }
 
   const defaultSnapshotRef = useRef<QueryState>({

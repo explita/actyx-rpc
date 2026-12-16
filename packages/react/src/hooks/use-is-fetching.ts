@@ -2,6 +2,7 @@
 
 import { useCallback, useSyncExternalStore } from "react";
 import { useQueryClient } from "../provider.js";
+import { normalizeKey } from "../lib/utils.js";
 
 /**
  * React hook that returns whether any queries are currently in-flight.
@@ -23,16 +24,10 @@ export function useIsFetching<T extends unknown = unknown>(
 ): boolean {
   const queryClient = useQueryClient();
 
-  const normalizedKey =
-    queryKey !== undefined
-      ? Array.isArray(queryKey)
-        ? queryKey.map(String).join("|")
-        : String(queryKey)
-      : undefined;
+  const normalizedKey = normalizeKey(queryKey);
 
   const subscribe = useCallback(
-    (onStoreChange: () => void) =>
-      queryClient.subscribeAll(onStoreChange),
+    (onStoreChange: () => void) => queryClient.subscribeAll(onStoreChange),
     [queryClient],
   );
 

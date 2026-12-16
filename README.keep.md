@@ -704,6 +704,27 @@ const deletePost = procedure.use(requireAdmin).mutation(async ({ input }) => {
 
 `next()` can also receive an additional object. That object is merged into the current context and passed to later middlewares and the handler with full type inference.
 
+To extend the input as well, add an `input` key — shorthand context fields and the explicit `ctx` wrapper both work, so `next({ slug, input: { slug } })` and `next({ ctx: { slug }, input: { slug } })` are equivalent. `ctx`/`input` are reserved keys; the resulting input type flows into later middlewares, the terminal handler, cache/rate-limit callbacks, and `InferInput`:
+
+```ts
+const withSlug = procedure.middleware(({ input, next }) => {
+  const slug = input.title.toLowerCase().replace(/\s+/g, "-");
+
+  // ctx and input can be extended together
+  return next({ ctx: { slug }, input: { slug } });
+});
+
+const createPost = procedure
+  .input(zodResolver(z.object({ title: z.string() })))
+  .use(withSlug)
+  .mutation(async ({ ctx, input }) => {
+    // input.slug and ctx.slug are both typed
+    return { success: true, data: { slug: input.slug, author: ctx.userId } };
+  });
+```
+
+Plain-object extensions are shallow-merged onto the current input; because procedure input is always an object, non-object extensions are rejected with `INVALID_MIDDLEWARE_INPUT`. Injected fields bypass schema validation, so validate them through the schema or `enrichInput` when it matters. Context fields literally named `ctx` or `input` must be nested (`next({ ctx: { input: value } })`).
+
 If a middleware returns a plain object instead of calling `next()`, that object becomes the response `errors`. Any keys in that object starting with a `_` prefix (e.g., `_message`, `_reason`, `_statusCode`) are promoted to the top-level of the error response, removing the underscore.
 
 ```ts

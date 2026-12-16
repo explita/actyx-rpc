@@ -314,7 +314,8 @@ export async function executeFetch(
         retryCount,
         retry,
       };
-      const interceptorResult = await clientOpts.interceptors.onResponse(resCtx);
+      const interceptorResult =
+        await clientOpts.interceptors.onResponse(resCtx);
       if (Array.isArray(interceptorResult)) {
         return interceptorResult as [any, any];
       }
@@ -362,7 +363,8 @@ export async function executeFetch(
         retryCount,
         retry,
       };
-      const interceptorResult = await clientOpts.interceptors.onResponse(resCtx);
+      const interceptorResult =
+        await clientOpts.interceptors.onResponse(resCtx);
       if (Array.isArray(interceptorResult)) {
         return interceptorResult as [any, any];
       }
@@ -496,11 +498,3 @@ export function parseHookArgs(args: any[]) {
     extraArgs,
   };
 }
-
-export function scopeQueryKey(path: string[], key?: any[]): any[] | undefined {
-  if (!key) return undefined;
-  const alreadyScoped =
-    path.length > 0 && path.every((segment, i) => key[i] === segment);
-  return alreadyScoped ? key : [...path, ...key];
-}
-

@@ -123,7 +123,7 @@ export function createHandler<T extends Record<string, any>>(
       if (current._def?.type === "sse") {
         const iterator = current.call(httpScope, input, ...extraArgs);
         const { createSSEResponse } = await import("../../core/helpers/sse.js");
-        return createSSEResponse(iterator);
+        return createSSEResponse(iterator, req.signal);
       }
 
       const [result, error] = await current.call(
@@ -135,10 +135,14 @@ export function createHandler<T extends Record<string, any>>(
         const status = error.statusCode || 500;
         return Response.json(error, {
           status,
+          headers: (httpScope as any).rateLimitHeaders,
         });
       }
 
-      return Response.json(result, { status: 200 });
+      return Response.json(result, {
+        status: 200,
+        headers: (httpScope as any).rateLimitHeaders,
+      });
     });
   } as unknown as NextRouteHandler;
 

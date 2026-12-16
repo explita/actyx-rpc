@@ -843,17 +843,17 @@ export class QueryClient {
       });
 
       // Mirror to suffixed key so proxy rpc.<proc>.useInfiniteQuery finds it immediately
-      if (!queryKey.endsWith("|infinite")) {
-        this.setQueryState(`${queryKey}|infinite`, {
-          data: infinitePayload,
-          error: undefined,
-          isError: false,
-          isSuccess: true,
-          isFetching: false,
-          updatedAt: Date.now(),
-          isFetched: true,
-        });
-      }
+      // if (!queryKey.endsWith("|infinite")) {
+      //   this.setQueryState(`${queryKey}|infinite`, {
+      //     data: infinitePayload,
+      //     error: undefined,
+      //     isError: false,
+      //     isSuccess: true,
+      //     isFetching: false,
+      //     updatedAt: Date.now(),
+      //     isFetched: true,
+      //   });
+      // }
       return [pageData, null];
     } else {
       this.setQueryState(queryKey, {
@@ -969,7 +969,7 @@ export class QueryClient {
 
   isMutating(mutationKey?: unknown[]) {
     if (mutationKey) {
-      const prefix = mutationKey.map(String).join("|");
+      const prefix = normalizeKey(mutationKey);
       for (const key of this.activeMutationKeys.keys()) {
         if (key === prefix || key.startsWith(prefix + "|")) {
           return true;

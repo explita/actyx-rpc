@@ -23,7 +23,7 @@ import { rpcStorage } from "./rpc-storage.js";
  * }
  * ```
  *
- * Prefer `procedure.context` when you have direct access to the procedure
+ * Prefer `procedure.context()` when you have direct access to the procedure
  * instance — it is fully typed without any generic argument.
  */
 export function getContext<T = any>(): T {
@@ -31,7 +31,7 @@ export function getContext<T = any>(): T {
   if (ctx === undefined) {
     throw new Error(
       "[Actyx RPC] No active procedure context found. " +
-        "getContext() and procedure.context can only be used inside a handler (query, mutation, or sse).",
+        "getContext() and procedure.context() can only be used inside a handler (query, mutation, or sse).",
     );
   }
   return ctx;

@@ -1,5 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
 import { createProcedure } from "../../packages/server/src/core/server.js";
+import { zodResolver } from "../../packages/server/src/resolvers/zod/index.js";
+import { z } from "zod";
 
 describe("Infrastructure: Caching", () => {
   const procedure = createProcedure({
@@ -230,5 +232,261 @@ describe("Infrastructure: Rate Limiting", () => {
     await proc();
     const [_, error] = await proc();
     expect(error?.reason).toBe("RATE_LIMITED");
+  });
+
+  it("should support stacked .rateLimit() rules across different windows without collision", async () => {
+    const procDef = createProcedure({
+      inputMode: "form",
+      createContext: () => ({ ok: true, ctx: { userId: "u-stack" } }),
+    });
+
+    let execCount = 0;
+    const sendOtp = procDef
+      .rateLimit({ limit: 1, window: "100ms", message: "Cooldown active" })
+      .rateLimit({ limit: 2, window: "1h", message: "Hourly limit reached" })
+      .mutation(async () => {
+        execCount++;
+        return "sent";
+      });
+
+    // 1st call succeeds (cooldown 1/1, hourly 1/2)
+    expect((await sendOtp())[0]).toBe("sent");
+
+    // 2nd call hits 100ms cooldown immediately and does NOT burn hourly quota
+    const [, err1] = await sendOtp();
+    expect(err1?.reason).toBe("RATE_LIMITED");
+    expect(err1?.message).toBe("Cooldown active");
+
+    // Wait for 100ms cooldown to expire
+    await new Promise((r) => setTimeout(r, 120));
+
+    // 3rd call succeeds (hourly 2/2)
+    expect((await sendOtp())[0]).toBe("sent");
+    expect(execCount).toBe(2);
+
+    // Wait for cooldown again, then 4th call hits 1h quota
+    await new Promise((r) => setTimeout(r, 120));
+    const [, err2] = await sendOtp();
+    expect(err2?.reason).toBe("RATE_LIMITED");
+    expect(err2?.message).toBe("Hourly limit reached");
+  });
+
+  it("should throw on static and dynamic stacked rate limit key collisions", async () => {
+    const procDef = createProcedure({
+      inputMode: "form",
+      createContext: () => ({ ok: true, ctx: { userId: "u-col" } }),
+    });
+
+    // Static collision: same normalized window (60000ms === "1m") without custom keys
+    expect(() =>
+      procDef
+        .rateLimit({ limit: 5, window: "1m" })
+        .rateLimit({ limit: 10, window: 60_000 }),
+    ).toThrow(/collision/i);
+
+    // Runtime collision: returns standard [null, error] tuple with RATE_LIMIT_KEY_COLLISION (no throw)
+    const collidingProc = procDef
+      .rateLimit({
+        limit: 5,
+        window: "1m",
+        key: ({ ctx }) => `same:${ctx.userId}`,
+      })
+      .rateLimit({
+        limit: 10,
+        window: "1m",
+        key: ({ ctx }) => `same:${ctx.userId}`,
+      })
+      .query(async () => "ok");
+
+    const [colRes, colErr] = await collidingProc();
+    expect(colRes).toBeNull();
+    expect(colErr?.reason).toBe("RATE_LIMIT_KEY_COLLISION");
+    expect(colErr?.statusCode).toBe(500);
+    expect(colErr?.message).toMatch(/collision/i);
+  });
+
+  it("should support factory fn and positional ...args in .rateLimit()", async () => {
+    const procDef = createProcedure({
+      inputMode: "form",
+      createContext: () => ({ ok: true, ctx: { userId: "u-dyn" } }),
+    });
+
+    const proc = procDef
+      .rateLimit<[bucket: string, bypass?: boolean]>(({ ctx }, bucket, bypass) => {
+        if (bypass) return null;
+        return {
+          limit: 1,
+          window: "1m",
+          key: (_o, b) => `dyn:${ctx.userId}:${b}`,
+        };
+      })
+      .query(async (_opts, bucket: string, _bypass?: boolean) => `ok:${bucket}`);
+
+    expect((await proc("export"))[0]).toBe("ok:export");
+    const [, blocked] = await proc("export");
+    expect(blocked?.reason).toBe("RATE_LIMITED");
+
+    // Different positional arg has its own bucket
+    expect((await proc("import"))[0]).toBe("ok:import");
+
+    // Returning null bypasses rate limiting
+    expect((await proc("export", true))[0]).toBe("ok:export");
+  });
+
+  it("should pass (opts, req, options) to both .rateLimit() and .cache() in .webRoute()", async () => {
+    const procDef = createProcedure({
+      inputMode: "form",
+      createContext: () => ({ ok: true, ctx: { userId: "u-web" } }),
+    });
+
+    const seenRateLimitArgs: any[] = [];
+    const seenCacheArgs: any[] = [];
+    let execCount = 0;
+
+    // 1. Schema-less .webRoute()
+    const route = procDef
+      .rateLimit((opts, ...args) => {
+        seenRateLimitArgs.push({ opts, args });
+        return {
+          limit: 2,
+          window: "1m",
+          key: (_o, req: Request, routeCtx: any) =>
+            `rl:${req.headers.get("x-key")}:${routeCtx?.params?.id}`,
+        };
+      })
+      .cache((opts, ...args) => {
+        seenCacheArgs.push({ opts, args });
+        return {
+          ttl: 5000,
+          key: (_o, req: Request, routeCtx: any) =>
+            `cache:${req.headers.get("x-key")}:${routeCtx?.params?.id}`,
+        };
+      })
+      .webRoute(async ({ input }, _req, routeCtx) => {
+        execCount++;
+        return { id: routeCtx.params.id, query: input.query, count: execCount };
+      });
+
+    const req1 = new Request("http://localhost/items/42?q=abc", {
+      headers: { "x-key": "tenant-a" },
+    });
+    const ctx1 = { params: { id: "42" } };
+
+    const res1 = await route(req1, ctx1);
+    expect(res1.status).toBe(200);
+    expect(await res1.json()).toEqual({ id: "42", query: { q: "abc" }, count: 1 });
+
+    // Both rateLimit and cache received (opts, req, options) — NOT (opts, input, req, options)
+    expect(seenRateLimitArgs[0].args).toHaveLength(2);
+    expect(seenRateLimitArgs[0].args[0]).toBe(req1);
+    expect(seenRateLimitArgs[0].args[1]).toBe(ctx1);
+    expect(seenRateLimitArgs[0].opts.ctx.req).toBe(req1);
+    expect(seenRateLimitArgs[0].opts.ctx.context).toBe(ctx1);
+
+    expect(seenCacheArgs[0].args).toHaveLength(2);
+    expect(seenCacheArgs[0].args[0]).toBe(req1);
+    expect(seenCacheArgs[0].args[1]).toBe(ctx1);
+
+    // 2nd call hits cache and increments rate limit (2/2)
+    const res2 = await route(req1, ctx1);
+    expect(res2.status).toBe(200);
+    expect(await res2.json()).toEqual({ id: "42", query: { q: "abc" }, count: 1 });
+    expect(execCount).toBe(1);
+
+    // 3rd call hits rate limit (limit = 2)
+    const res3 = await route(req1, ctx1);
+    expect(res3.status).toBe(429);
+
+    // 2. Schema-validated .webRoute()
+    const seenValidatedRlArgs: any[] = [];
+    const seenValidatedCacheArgs: any[] = [];
+    const validatedRoute = procDef
+      .input(zodResolver(z.object({ params: z.object({ id: z.string() }) })))
+      .rateLimit((_opts, ...args) => {
+        seenValidatedRlArgs.push(args);
+        return {
+          limit: 1,
+          window: "1m",
+          key: (_o, req: Request, routeCtx: any) =>
+            `rl-v:${req.headers.get("x-key")}:${routeCtx?.params?.id}`,
+        };
+      })
+      .cache((_opts, ...args) => {
+        seenValidatedCacheArgs.push(args);
+        return {
+          ttl: 5000,
+          key: (_o, req: Request, routeCtx: any) =>
+            `cache-v:${req.headers.get("x-key")}:${routeCtx?.params?.id}`,
+        };
+      })
+      .webRoute(async ({ input }) => ({ id: input.params.id }));
+
+    const req2 = new Request("http://localhost/items/99", {
+      headers: { "x-key": "tenant-b" },
+    });
+    const ctx2 = { params: { id: "99" } };
+    const vRes = await validatedRoute(req2, ctx2);
+    expect(vRes.status).toBe(200);
+    expect(seenValidatedRlArgs[0]).toEqual([req2, ctx2]);
+    expect(seenValidatedCacheArgs[0]).toEqual([req2, ctx2]);
+  });
+
+  it("should support cost, skip, and emit X-RateLimit-* / Retry-After headers", async () => {
+    const procDef = createProcedure({
+      inputMode: "form",
+      createContext: () => ({ ok: true, ctx: { userId: "u-hdr" } }),
+    });
+
+    const weightedRoute = procDef
+      .rateLimit<[bypass?: boolean]>({
+        limit: 5,
+        window: "1m",
+        cost: ({ input }: any) => (input?.query?.bulk === "1" ? 3 : 1),
+        skip: ({ input }: any) => input?.query?.admin === "1",
+      })
+      .webRoute(async ({ input }) => ({ ok: true, query: input.query }));
+
+    // 1. Normal request costs 1 -> remaining 4
+    const res1 = await weightedRoute(
+      new Request("http://localhost/rl?bulk=0"),
+      {},
+    );
+    expect(res1.status).toBe(200);
+    expect(res1.headers.get("X-RateLimit-Limit")).toBe("5");
+    expect(res1.headers.get("X-RateLimit-Remaining")).toBe("4");
+    expect(Number(res1.headers.get("X-RateLimit-Reset"))).toBeGreaterThan(0);
+    expect(res1.headers.get("Retry-After")).toBeNull();
+
+    // 2. Bulk request costs 3 -> remaining 1 (1 + 3 = 4 <= 5)
+    const res2 = await weightedRoute(
+      new Request("http://localhost/rl?bulk=1"),
+      {},
+    );
+    expect(res2.status).toBe(200);
+    expect(res2.headers.get("X-RateLimit-Remaining")).toBe("1");
+
+    // 3. Another bulk request costs 3 -> 4 + 3 = 7 > 5 -> blocked 429 without consuming remaining 1
+    const res3 = await weightedRoute(
+      new Request("http://localhost/rl?bulk=1"),
+      {},
+    );
+    expect(res3.status).toBe(429);
+    expect(res3.headers.get("X-RateLimit-Limit")).toBe("5");
+    expect(res3.headers.get("X-RateLimit-Remaining")).toBe("0");
+    expect(Number(res3.headers.get("Retry-After"))).toBeGreaterThanOrEqual(1);
+
+    // 4. Skipped request succeeds even while budget is low, and normal cost=1 still fits (4 + 1 = 5)
+    const skipped = await weightedRoute(
+      new Request("http://localhost/rl?admin=1&bulk=1"),
+      {},
+    );
+    expect(skipped.status).toBe(200);
+
+    const res4 = await weightedRoute(
+      new Request("http://localhost/rl?bulk=0"),
+      {},
+    );
+    expect(res4.status).toBe(200);
+    expect(res4.headers.get("X-RateLimit-Remaining")).toBe("0");
   });
 });

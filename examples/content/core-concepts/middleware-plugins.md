@@ -11,14 +11,14 @@ Actyx RPC provides two ways to run side effects, modify contexts, or block execu
 
 ## Middlewares
 
-Middlewares are functions that intercept execution. They can modify the context passed down the chain or abort execution early by returning an error object.
+Middlewares are functions that intercept execution. They can modify the context and/or input passed down the chain, or abort execution early by returning an error object.
 
 ### Creating Middlewares
 
-To declare a reusable middleware, use `procedure.middleware()`:
+To declare a reusable middleware, use `procedure.defineMiddleware()`:
 
 ```ts
-const requireSession = procedure.middleware(({ ctx, next }) => {
+const requireSession = procedure.defineMiddleware(({ ctx, next }) => {
   if (!ctx.userId) {
     return { userId: "You must be signed in" };
   }
@@ -31,7 +31,7 @@ const requireSession = procedure.middleware(({ ctx, next }) => {
 You can pass an object to `next()`. The fields are **shallow-merged** into the context and fully typed for subsequent middlewares and handlers:
 
 ```ts
-const withTenant = procedure.middleware(async ({ ctx, next }) => {
+const withTenant = procedure.defineMiddleware(async ({ ctx, next }) => {
   const tenant = await getTenantForUser(ctx.userId);
 
   if (!tenant) {
@@ -49,6 +49,47 @@ const withTenant = procedure.middleware(async ({ ctx, next }) => {
 Context merging uses `Object.assign`. If two middlewares set the same nested key, the later one **replaces** the entire value — it does not deep-merge.
 :::
 
+### Extending Input
+
+`next()` can contribute to `input` as well. When the payload's keys are all within `{ ctx, input }`, it is treated as the wrapper form and both are merged separately:
+
+```ts
+const withSlug = procedure.defineMiddleware(({ input, next }) => {
+  return next({
+    input: { slug: input.title.toLowerCase().replace(/\s+/g, "-") },
+  });
+});
+
+const createPost = procedure
+  .input(z.object({ title: z.string() }))
+  .use(withSlug)
+  .mutation(async ({ input }) => {
+    // input.slug is fully typed here
+    return db.post.create({ data: input });
+  });
+```
+
+Both channels can be updated in a single call — either with the explicit wrapper, or by mixing shorthand context fields with `input`:
+
+```ts
+return next({ ctx: { tenantId: tenant.id }, input: { tenantId: tenant.id } });
+
+// equivalent shorthand form
+return next({ tenantId: tenant.id, input: { tenantId: tenant.id } });
+```
+
+Input additions are type-propagated exactly like context additions: every downstream middleware, the terminal handler, `mock`, the `.cache()` / `.invalidate()` / `.rateLimit()` callbacks, and `InferInput` see the accumulated shape. A later middleware can also re-type a field — overrides win over the previous type.
+
+:::warning Input merge semantics
+Actyx procedures always receive **object** input, so `next({ input })` extensions must be plain objects too. They are **shallow-merged** (`{ ...current, ...extension }`); passing anything else (arrays, `FormData`, primitives, `null`) is rejected at runtime with `INVALID_MIDDLEWARE_INPUT`.
+
+Input extension happens **after** schema validation, so injected fields are not validated. If a value must be validated, derive it from the schema or `enrichInput` instead.
+:::
+
+:::note Reserved keys: `ctx` and `input`
+`ctx` and `input` are extracted from the `next()` payload; every other key is merged into the context. If you need a context field literally named `ctx` or `input`, use the wrapper form: `next({ ctx: { input: value } })`. Mixing a top-level `ctx` object with shorthand context fields (`next({ ctx: {...}, tenantId })`) is a type error — pick one form.
+:::
+
 ### Aborting early & Underscore Promotion
 
 If a middleware returns a plain object (instead of calling `next()`), execution stops. Any keys starting with an underscore (`_`) prefix are promoted to the top-level error response:
@@ -62,7 +103,7 @@ If a middleware returns a plain object (instead of calling `next()`), execution 
 Middlewares receive adapter-specific arguments as extra positional parameters after `{ ctx, input, next }`. For example, in the Next.js adapter, the second argument is the `Request` object and the third is the route `context`:
 
 ```ts
-const logRequest = procedure.middleware(
+const logRequest = procedure.defineMiddleware(
   ({ ctx, next }, req: Request, context) => {
     console.log("URL:", req.url);
     return next({ url: req.url });
@@ -75,7 +116,7 @@ const logRequest = procedure.middleware(
 If a middleware requires a specific input shape to run, you can enforce it using the `ExpectedInput` generic. Note the extra `()` call — it lets TypeScript infer the middleware's added context (`NextCtx`) from the `next()` call while you provide `ExpectedInput` explicitly:
 
 ```ts
-const requirePostOwnership = procedure.middleware<{ postId: string }>()(
+const requirePostOwnership = procedure.defineMiddleware<{ postId: string }>()(
   async ({ ctx, input, next }) => {
     // input.postId is strictly typed!
     const post = await db.post.find(input.postId);
@@ -97,10 +138,10 @@ Plugins hook into the execution lifecycle and are ideal for features like audit 
 
 ### Creating Plugins
 
-Use `procedure.plugin()` to declare a reusable plugin:
+Use `procedure.definePlugin()` to declare a reusable plugin:
 
 ```ts
-const withAudit = procedure.plugin<{ postId: string }>()({
+const withAudit = procedure.definePlugin<{ postId: string }>()({
   validate(input) {
     // Runs before middlewares. Return enriched data to merge into input.
     return { success: true, data: { ...input, validatedAt: Date.now() } };
@@ -133,7 +174,7 @@ const withAudit = procedure.plugin<{ postId: string }>()({
 The `validate` hook runs after input resolution and can enrich the input data by returning `{ success: true, data: { ... } }`. The returned `data` is spread-merged into the input before middlewares see it:
 
 ```ts
-const withSlug = procedure.plugin({
+const withSlug = procedure.definePlugin({
   validate: (input: any) => {
     // Add computed fields to input
     return {
@@ -149,7 +190,7 @@ const withSlug = procedure.plugin({
 The `onError` hook can return an `ErrorResponse` object to replace the default error response. This is useful for translating errors, adding error codes, or suppressing internal details:
 
 ```ts
-const withErrorMapping = procedure.plugin({
+const withErrorMapping = procedure.definePlugin({
   onError({ error }) {
     if (error instanceof TimeoutError) {
       return {
@@ -221,6 +262,35 @@ procedure
 
 This ensures middlewares always have access to validated input types.
 
+### Root Middlewares & Plugins (Array Form)
+
+`createProcedure({ middlewares, plugins })` accepts arrays, but the entries are **typed independently**: each one sees the base context/input, not the additions made by its neighbours in the same array.
+
+```ts
+const procedure = createProcedure({
+  middlewares: [
+    ({ next }) => next({ tenantId: "t1" }),
+    ({ ctx, next }) => {
+      // ❌ ctx.tenantId is not typed here — the sibling above hasn't been
+      // applied to this element's ctx type.
+      return next({ region: "eu" });
+    },
+  ],
+});
+
+// ✅ Tenants and regions are both visible to terminals, cache keys, etc.
+procedure.query(async ({ ctx }) => [ctx.tenantId, ctx.region]);
+```
+
+The terminal handler always sees the union of every root addition — only *sibling* visibility is missing. If later middlewares need to consume earlier additions, compose with `.use()` (fully chained) or chain `.extend()` calls:
+
+```ts
+const base = createProcedure({ middlewares: [withTenant] });
+
+const procedure = base.extend({ middlewares: [withRegion] });
+// withRegion sees ctx.tenantId and input additions from the base builder
+```
+
 ---
 
 ## Testing Middlewares & Plugins
@@ -235,7 +305,7 @@ const procedure = createProcedure({
 });
 
 it("should block unauthenticated requests", async () => {
-  const authMw = procedure.middleware(({ ctx, next }) => {
+  const authMw = procedure.defineMiddleware(({ ctx, next }) => {
     if (!ctx.userId) {
       return { _message: "Unauthorized", _statusCode: 401 };
     }

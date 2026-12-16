@@ -1,4 +1,6 @@
 import { DEFAULT_TIMEOUT } from "../../lib/constants.js";
+import { linkAbortSignal } from "../../lib/utils.js";
+import { rpcStorage } from "../helpers/rpc-storage.js";
 import type { ErrorResponse } from "../../types/misc.js";
 import type { TimeoutOptions } from "./types.js";
 
@@ -16,11 +18,14 @@ export function withTimeout<TInput, TOutput>(
 
   return async (opts, ...args): Promise<TOutput> => {
     let timeoutId: NodeJS.Timeout;
+    const attemptController = new AbortController();
+    const unlinkParent = linkAbortSignal(opts.ctx?.signal, attemptController);
+    const attemptOpts = opts.ctx
+      ? { ...opts, ctx: { ...opts.ctx, signal: attemptController.signal } }
+      : opts;
 
     const timeoutPromise = new Promise<never>((_, reject) => {
       timeoutId = setTimeout(() => {
-        onTimeout?.(timeoutMs);
-
         const error: ErrorResponse = {
           success: false,
           message,
@@ -29,15 +34,20 @@ export function withTimeout<TInput, TOutput>(
           handlerName: opts.ctx?.handlerName ?? "timeout",
         };
 
+        if (!attemptController.signal.aborted) {
+          attemptController.abort(error);
+        }
+        onTimeout?.(timeoutMs);
         reject(error);
       }, timeoutMs);
     });
 
     try {
-      const result = await Promise.race([
-        handler(opts, ...args),
-        timeoutPromise,
-      ]);
+      const execPromise = attemptOpts.ctx
+        ? rpcStorage.run(attemptOpts.ctx, () => handler(attemptOpts, ...args))
+        : handler(attemptOpts, ...args);
+
+      const result = await Promise.race([execPromise, timeoutPromise]);
 
       //@ts-ignore
       clearTimeout(timeoutId);
@@ -47,6 +57,8 @@ export function withTimeout<TInput, TOutput>(
       //@ts-ignore
       clearTimeout(timeoutId);
       throw error;
+    } finally {
+      unlinkParent();
     }
   };
 }

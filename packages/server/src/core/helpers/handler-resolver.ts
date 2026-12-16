@@ -4,17 +4,47 @@ import {
   isErrorResponse,
   isOnlyExtraInputs,
   isValidObj,
+  linkAbortSignal,
   normalizeInput,
   parseInput,
+  splitNextExtensions,
 } from "../../lib/utils.js";
 import { type Middleware } from "../../types/middleware.js";
 import type { ProcedureConfig, ProcedureProps } from "../../types/procedure.js";
-import { checkRateLimit } from "../cache/rate-limit.js";
-import type { CacheAdapter } from "../cache/types.js";
+import {
+  buildRateLimitHeaders,
+  checkRateLimit,
+} from "../cache/rate-limit.js";
+import type { CacheAdapter, RateLimitOptionsInput } from "../cache/types.js";
 import { invalidateCache } from "../cache/invalidate.js";
 import { startSpan, recordError } from "../telemetry/tracer.js";
 import { runMiddlewares } from "./run-middlewares.js";
 import { PubSubAdapter } from "../../lib/pubsub.js";
+
+/**
+ * Resolves `input` and positional `args` consistently for schema-less calls
+ * (both during pre-validation rate limiting and in the no-resolver execution path).
+ */
+function resolveSchemalessInvocation<P>(
+  type: ProcedureConfig<any, any>["type"],
+  payload: unknown,
+  args: P[],
+): { input: unknown; args: P[] } {
+  if (type === "webRoute") {
+    return { input: payload ?? {}, args };
+  }
+  if (type === "query" && isOnlyExtraInputs(payload) && args.length > 0) {
+    return { input: payload, args };
+  }
+  const nextArgs =
+    payload !== undefined && payload !== null
+      ? ([payload, ...args] as P[])
+      : args;
+  if (type === "query" && (payload === undefined || isValidObj(payload))) {
+    return { input: payload ?? {}, args: nextArgs };
+  }
+  return { input: payload, args: nextArgs };
+}
 
 export function handlerResolver<O, P = any>(
   handler: (opts: { ctx: any; input: any }, ...args: P[]) => Promise<O>,
@@ -71,11 +101,15 @@ export function handlerResolver<O, P = any>(
       (this as any)?.options ??
       (isFirstArgRequest ? originalArgs[1] : undefined);
 
+    const invocationController = new AbortController();
+    const unlinkReqSignal = linkAbortSignal(req?.signal, invocationController);
+
     const baseCtx: Record<string, any> = {
       handlerName: config.name,
       type: config.type,
       meta: { ...(procedureOpts.meta ?? {}), ...(config.meta ?? {}) },
       pubsub,
+      signal: invocationController.signal,
       ...(req ? { req } : {}),
       ...(context !== undefined ? { context } : {}),
     };
@@ -180,16 +214,36 @@ export function handlerResolver<O, P = any>(
 
       // 3. Rate Limit (Runs even on bypass)
       if (config.rateLimit?.enabled) {
+        const schemaless = !config.resolver
+          ? resolveSchemalessInvocation(config.type, payload, args)
+          : undefined;
+        const rateLimitInput = schemaless
+          ? payload === undefined
+            ? {}
+            : schemaless.input
+          : input;
+        const rateLimitArgs = schemaless ? schemaless.args : args;
         const result = await checkRateLimit(
           cache,
           config.rateLimit.options!,
-          input,
+          rateLimitInput,
           currentCtx,
           (req ?? originalArgs[0]) as any,
           context ?? originalArgs[1],
+          rateLimitArgs,
         );
 
-        if (!result.allowed) return [null, { ...baseError, ...result.error }];
+        const rlHeaders = buildRateLimitHeaders(result);
+        if (rlHeaders) {
+          if (this && typeof this === "object") {
+            (this as any).rateLimitHeaders = rlHeaders;
+          }
+          if (httpScope && (this === httpScope || !httpScope.rateLimitHeaders)) {
+            httpScope.rateLimitHeaders = rlHeaders;
+          }
+        }
+
+        if (!result?.allowed) return [null, { ...baseError, ...result?.error }];
       }
 
       const isMock = config.mock && process.env.ACTYX_MOCK === "true";
@@ -236,28 +290,13 @@ export function handlerResolver<O, P = any>(
             ? parseInput(result.data, rawData)
             : result.data;
       } else {
-        if (config.type === "webRoute") {
-          input = payload ?? {};
-        } else if (
-          config.type === "query" &&
-          isOnlyExtraInputs(payload) &&
-          args.length > 0
-        ) {
-          input = payload;
-        } else if (
-          config.type === "query" &&
-          (payload === undefined || isValidObj(payload))
-        ) {
-          input = payload ?? {};
-          if (payload !== undefined && payload !== null) {
-            args = [payload as any, ...args];
-          }
-        } else {
-          input = payload;
-          if (payload !== undefined && payload !== null) {
-            args = [payload as any, ...args];
-          }
-        }
+        const schemaless = resolveSchemalessInvocation(
+          config.type,
+          payload,
+          args,
+        );
+        input = schemaless.input;
+        args = schemaless.args;
       }
 
       const enrichment =
@@ -309,10 +348,14 @@ export function handlerResolver<O, P = any>(
         }
       }
 
-      const next = (newCtx?: any) => ({
-        _isNext: true,
-        ctx: newCtx ?? currentCtx,
-      });
+      const next = (payload?: any) => {
+        const ext = splitNextExtensions(payload);
+        return {
+          _isNext: true,
+          ctx: ext.ctx ?? currentCtx,
+          input: ext.input,
+        };
+      };
 
       // Run combined middlewares
       const allMiddlewares = [
@@ -333,6 +376,7 @@ export function handlerResolver<O, P = any>(
         return [null, mwResult.errorResponse];
       } else {
         currentCtx = mwResult.ctx;
+        enrichedData = mwResult.input;
       }
 
       // Execute handler within the AsyncLocalStorage context
@@ -509,6 +553,10 @@ export function handlerResolver<O, P = any>(
           ...(typeof error === "object" && error !== null ? error : {}),
         },
       ];
+    } finally {
+      if (config.type !== "sse") {
+        unlinkReqSignal();
+      }
     }
   };
 }

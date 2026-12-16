@@ -114,11 +114,12 @@ export type CacheAdapter = {
    *
    * @param key - Cache key to tag
    * @param tags - A single tag string or array of tags
+   * @param ttl - Optional TTL duration (milliseconds or WindowTime string) matching the tagged entry
    */
   addTag?(
     key: string,
     tags: string | string[],
-    ttlSeconds?: number,
+    ttl?: WindowTime,
   ): Promise<void>;
 
   /**
@@ -464,20 +465,45 @@ export type RateLimitOptions<
   I = unknown,
   TMeta = unknown,
   TName extends string = string,
+  P extends unknown[] = any[],
 > = {
   /** Number of requests allowed (default: 100) */
   limit?: number;
   /** Time window (e.g., "1m", "5m", "1h", "1d", "1w", "1M") */
   window?: WindowTime;
-  /** Custom key generator (default: based on ctx) */
-  key?: (
-    opts: {
+  /** Custom key generator (receives `{ ctx, input }` and positional `...args`) */
+  key?: CacheCallback<
+    {
       ctx: Prettify<Ctx & BaseContext<TMeta, TName>>;
       input: I;
     },
-    req: Request,
-    context: any,
-  ) => MaybePromise<string>;
+    P,
+    MaybePromise<string>
+  >;
+  /** Number of quota units this request consumes (default: `1`) */
+  cost?:
+    | number
+    | CacheCallback<
+        {
+          ctx: Prettify<Ctx & BaseContext<TMeta, TName>>;
+          input: I;
+        },
+        P,
+        MaybePromise<number>
+      >;
+  /** Skip this rate-limit rule when `true` is returned */
+  skip?:
+    | boolean
+    | CacheCallback<
+        {
+          ctx: Prettify<Ctx & BaseContext<TMeta, TName>>;
+          input: I;
+        },
+        P,
+        MaybePromise<boolean>
+      >;
+  /** Attach `X-RateLimit-*` and `Retry-After` headers to HTTP responses (default: `true`) */
+  headers?: boolean;
   /** Response message when rate limited (default: "Too many requests") */
   message?: string;
   /** Callback when rate limited */
@@ -490,7 +516,26 @@ export type RateLimitOptions<
   ) => void;
 };
 
+export type RateLimitOptionsInput<
+  Ctx = unknown,
+  I = unknown,
+  TMeta = unknown,
+  TName extends string = string,
+  P extends unknown[] = any[],
+> =
+  | RateLimitOptions<Ctx, I, TMeta, TName, P>
+  | CacheCallback<
+      {
+        ctx: Prettify<Ctx & BaseContext<TMeta, TName>>;
+        input: I;
+      },
+      P,
+      MaybePromise<
+        RateLimitOptions<Ctx, I, TMeta, TName, P> | null | undefined
+      >
+    >;
+
 export type RateLimitConfig = {
   enabled: boolean;
-  options?: RateLimitOptions;
+  options?: RateLimitOptionsInput | RateLimitOptionsInput[];
 };

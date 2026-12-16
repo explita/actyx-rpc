@@ -1,4 +1,4 @@
-import { CacheKeyException } from "../../lib/error.js";
+import { ActyxError } from "../../lib/error.js";
 import { isErrorResponse, parseWindow, toBuffer } from "../../lib/utils.js";
 import { Compressor } from "../compression/compressor.js";
 import type { CacheAdapter, WithCacheOptionsInput } from "./types.js";
@@ -53,7 +53,7 @@ export function withCache<TInput, TOutput>(
     const cacheKey = await getCacheKey(opts, ...args);
 
     if (!cacheKey) {
-      throw new CacheKeyException("Cache key cannot be empty", {
+      throw new ActyxError("Cache key cannot be empty", {
         reason: "EMPTY_CACHE_KEY",
         statusCode: 400,
       });
@@ -79,7 +79,7 @@ export function withCache<TInput, TOutput>(
             typeof options.tags === "function"
               ? await options.tags(opts, ...args)
               : options.tags;
-          await cache.addTag?.(cacheKey, tags);
+          await cache.addTag?.(cacheKey, tags, ttl);
         }
       }
     };

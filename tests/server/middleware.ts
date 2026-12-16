@@ -9,7 +9,7 @@ const procedure = createProcedure({
   },
 });
 
-const verifyMw = procedure.middleware(({ next }) => {
+const verifyMw = procedure.defineMiddleware(({ next }) => {
   return next({ a: 1 });
 });
 

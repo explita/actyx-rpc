@@ -109,6 +109,32 @@ const procedure = createProcedure({
 });
 ```
 
+### 4. Throwing Structured Errors (`ActyxError`)
+
+Inside handlers and middlewares, throw `ActyxError` when you want to fail fast with a typed `reason`, HTTP `statusCode`, and optional field `errors` — Actyx RPC automatically turns it into the `[null, error]` tuple:
+
+```ts
+import { ActyxError } from "@explita/actyx-rpc";
+
+const getUser = procedure
+  .input(zodResolver(z.object({ id: z.string() })))
+  .query(async ({ input }) => {
+    const user = await db.users.findUnique({ where: { id: input.id } });
+    if (!user) {
+      throw ActyxError.notFound("User not found"); // 404 NOT_FOUND
+    }
+    return user;
+  });
+
+// Or construct directly with custom reason/metadata:
+throw new ActyxError("Email is already taken", {
+  reason: "CONFLICT", // auto-maps statusCode: 409
+  errors: { email: "Already registered" },
+});
+```
+
+Available static helpers: `ActyxError.badRequest()`, `ActyxError.validation()`, `ActyxError.unauthorized()`, `ActyxError.forbidden()`, `ActyxError.notFound()`, `ActyxError.conflict()`, `ActyxError.rateLimited()`, and `ActyxError.internal()`.
+
 ---
 
 ## Built-in Failure Reasons
@@ -123,6 +149,7 @@ Actyx RPC provides standard, well-defined built-in failure reasons under `Builti
 | **Validation & Input** | `VALIDATION_ERROR` | 400 | Schema validation failed (`errors` field populated) |
 | | `BAD_REQUEST` | 400 | Malformed payload or invalid parameters |
 | | `NOT_FOUND` | 404 | Target resource could not be found |
+| | `CONFLICT` | 409 | Resource state or uniqueness conflict |
 | | `CLIENT_ERROR` | 400 | Generic client-side execution error |
 | **Resilience & Execution** | `TIMEOUT` | 504 | Procedure execution exceeded configured timeout limit |
 | | `RATE_LIMITED` | 429 | Rate limit exceeded for this client or IP |

@@ -4,6 +4,21 @@ import { isErrorResponse } from "../../lib/utils.js";
 import type { ErrorResponse } from "../../types/misc.js";
 import type { RetryBackoff, RetryOptions } from "./types.js";
 
+function waitWithSignal(delay: number, signal?: AbortSignal): Promise<boolean> {
+  if (signal?.aborted) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve(false);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve(true);
+    }, delay);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
 export function withRetry<TInput, TOutput>(
   handler: (
     opts: { ctx: any; input: TInput },
@@ -24,6 +39,7 @@ export function withRetry<TInput, TOutput>(
 
   return async (opts, ...args): Promise<TOutput> => {
     let lastError: ErrorResponse | unknown;
+    const signal: AbortSignal | undefined = opts.ctx?.signal;
 
     for (let attempt = 0; attempt <= attempts; attempt++) {
       try {
@@ -34,7 +50,8 @@ export function withRetry<TInput, TOutput>(
           const errorResponse = result as ErrorResponse;
           lastError = errorResponse;
 
-          const shouldRetry = attempt < attempts && retryIf(errorResponse);
+          const shouldRetry =
+            !signal?.aborted && attempt < attempts && retryIf(errorResponse);
 
           if (!shouldRetry) {
             onFailed?.(errorResponse, attempt);
@@ -46,7 +63,13 @@ export function withRetry<TInput, TOutput>(
 
           const delay = calculateDelay(attempt, backoffOptions);
           onRetry?.(errorResponse, attempt + 1, delay);
-          await new Promise((r) => setTimeout(r, delay));
+          if (!(await waitWithSignal(delay, signal))) {
+            onFailed?.(errorResponse, attempt);
+            throw {
+              ...errorResponse,
+              reason: "RETRY_EXHAUSTED",
+            };
+          }
           continue;
         }
 
@@ -55,7 +78,8 @@ export function withRetry<TInput, TOutput>(
       } catch (err) {
         lastError = err;
 
-        const shouldRetry = attempt < attempts && retryIf(err as ErrorResponse);
+        const shouldRetry =
+          !signal?.aborted && attempt < attempts && retryIf(err as ErrorResponse);
 
         if (!shouldRetry) {
           onFailed?.(err as ErrorResponse, attempt);
@@ -68,7 +92,10 @@ export function withRetry<TInput, TOutput>(
 
         const delay = calculateDelay(attempt, backoffOptions);
         onRetry?.(err as ErrorResponse, attempt + 1, delay);
-        await new Promise((r) => setTimeout(r, delay));
+        if (!(await waitWithSignal(delay, signal))) {
+          onFailed?.(err as ErrorResponse, attempt);
+          throw err;
+        }
       }
     }
 

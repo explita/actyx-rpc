@@ -3,6 +3,25 @@
 All notable changes to this package will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] - 2026-12-16
+
+### Added
+
+- **RSC-Safe `@explita/actyx-rpc-react/server` Subpath & `createServerClient`**:
+  - Added dedicated `"./server"` export (`@explita/actyx-rpc-react/server`) exposing `createServerClient`, `QueryClient`, `createQueryClient`, `dehydrate`, `hydrate`, and server hydration types without importing React client Context providers or hooks (safe under strict `--conditions=react-server`).
+  - `createServerClient(router)` wraps server routers with `.getQueryKey()`, `.prefetch()`, `.prefetchInfinite()`, `.queryClient`, and `.dehydrate()` backed by a per-request `React.cache(() => new QueryClient())`, while preserving direct procedure calls and returning `undefined` for symbols, `.then`, and unknown keys.
+  - Extracted shared `buildQueryKey` / `scopeQueryKey` utilities into `lib/query-key.ts` and aligned `prefetchInfinite` omitted-`queryKey` generation with the client `"infinite"` suffix.
+- **`POST` & Finite-Stream Support in `SSEClient` / `useSSE`**:
+  - Added `method` (`"GET" | "POST"`), `body` (auto-serialized JSON for plain objects/arrays), `retryDelay`, and `reconnectOnClose` (default `false` so finite streams such as LLM responses close cleanly without reconnecting), along with `initialData`, `arrange`, `filter`, and `dedupKey` options on `useSSE`.
+
+### Fixed
+
+- **Proxy Client `useQuery` / `useSuspenseQuery` `input` Typing (`ClientUseQueryOpts`, `ClientQueryCall`)**:
+  - Added `TInput = any` forwarding to `ClientUseQueryOpts` and used `ClientInputQueryHooks` with `HasRequiredKeys<I>` in `ClientQueryCall` so `input` preserves the procedure's inferred input type `I` (or `undefined` for void-input procedures) instead of collapsing to `any`.
+- **Lazy Proxy Fetch & Infinite/Paginated Hydration Consistency**:
+  - Updated direct client proxy calls in `client-proxy.ts` to instantiate HTTP requests cleanly via `.then()`, `.catch()`, and `.finally()`.
+  - Aligned `useInfiniteQuery` and `usePaginatedQuery` cache hydration/lifting checks when `enabled || hasInitialData || !!existingState`.
+
 ## [0.4.0] - 2026-11-26
 
 ### Added

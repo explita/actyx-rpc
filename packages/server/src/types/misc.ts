@@ -34,6 +34,7 @@ export type BaseContext<TMeta = any, TName extends string = string> = {
   meta: TMeta;
   pubsub: PubSubAdapter;
   cache: CacheContextHelper<any, any>;
+  signal: AbortSignal;
 };
 
 export type ExtraCtx<TCtx = unknown, TInput = unknown> = {
@@ -206,7 +207,9 @@ export type BuiltinFailureReason =
   | "RETRY_EXHAUSTED"
   | "CIRCUIT_OPEN"
   | "RATE_LIMITED"
+  | "RATE_LIMIT_KEY_COLLISION"
   | "BAD_REQUEST"
+  | "CONFLICT"
   | "NOT_FOUND"
   | "STREAM_BATCH_UNSUPPORTED"
   | "CLIENT_ERROR"
@@ -248,6 +251,22 @@ declare global {
      * }
      */
     interface RegisterCursor {}
+
+    /**
+     * Ambient namespace to optionally enforce a standard return shape across
+     * `.query()` and `.mutation()` handlers. Defaults to `unknown` (unconstrained)
+     * when omitted.
+     *
+     * @example
+     * declare global {
+     *   namespace ActyxRPC {
+     *     interface RegisterResponse {
+     *       response: { success: boolean; data?: unknown; message?: string };
+     *     }
+     *   }
+     * }
+     */
+    interface RegisterResponse {}
   }
 }
 
@@ -268,6 +287,45 @@ export interface RegisterCursor extends ActyxRPC.RegisterCursor {}
 export type RegisteredCursor = RegisterCursor extends { cursor: infer TCursor }
   ? TCursor
   : unknown;
+
+/**
+ * Register a global return shape contract for `.query()` and `.mutation()` handlers
+ * via declaration merging. Defaults to `unknown` (unconstrained) when omitted.
+ *
+ * Supports a shared `response` property and/or per-procedure `query` and `mutation` overrides:
+ *
+ * @example
+ * ```ts
+ * declare module "@explita/actyx-rpc" {
+ *   interface RegisterResponse {
+ *     response: { success: boolean; data?: unknown; message?: string };
+ *   }
+ * }
+ * ```
+ */
+export interface RegisterResponse extends ActyxRPC.RegisterResponse {}
+
+/**
+ * Resolved return type constraint for `.query()` handlers from {@link RegisterResponse}.
+ */
+export type RegisteredQueryResponse = RegisterResponse extends {
+  query: infer Q;
+}
+  ? Q
+  : RegisterResponse extends { response: infer R }
+    ? R
+    : unknown;
+
+/**
+ * Resolved return type constraint for `.mutation()` handlers from {@link RegisterResponse}.
+ */
+export type RegisteredMutationResponse = RegisterResponse extends {
+  mutation: infer M;
+}
+  ? M
+  : RegisterResponse extends { response: infer R }
+    ? R
+    : unknown;
 
 /**
  * Register custom error reasons globally via declaration merging.
@@ -354,6 +412,76 @@ export type SafeNextCtx<T> =
       : [T] extends [Record<string, any>]
         ? T
         : {};
+
+export type SafeNextInput<T> =
+  IsAny<T> extends true
+    ? {}
+    : [T] extends [never]
+      ? {}
+      : [T] extends [Record<string, any>]
+        ? T
+        : {};
+
+/**
+ * The value returned by `next()` inside a middleware.
+ *
+ * Deliberately a single object type (not the wider `MiddlewareResult` union) so
+ * `InferMiddlewareNextCtx` / `InferMiddlewareNextInput` can extract its generics
+ * deterministically.
+ */
+export type NextMarker<NextCtx, NextInput = never> = {
+  readonly _isNext: true;
+  ctx: NextCtx;
+  input?: NextInput;
+};
+
+/** Input fields contributed by a middleware or plugin, normalized to `{}` when absent. */
+export type InferMiddlewareNextInput<T> = T extends (...args: any[]) => infer R
+  ? R extends Promise<infer PR>
+    ? PR extends { _isNext: true; input?: infer IN }
+      ? SafeNextInput<IN>
+      : {}
+    : R extends { _isNext: true; input?: infer IN }
+      ? SafeNextInput<IN>
+      : {}
+  : {};
+
+export type InferPluginNextInput<T> = T extends { onBefore: infer MW }
+  ? InferMiddlewareNextInput<MW>
+  : {};
+
+/**
+ * Folds a middleware's input additions onto the accumulated input type.
+ * Overrides win (`Omit` + intersection), so a middleware may narrow or re-type a field.
+ */
+export type MergeInput<TCur, TNext> = [keyof TNext] extends [never]
+  ? TCur
+  : Prettify<Omit<TCur, keyof TNext> & TNext>;
+
+/**
+ * The input type seen by a terminal handler or an input-aware callback:
+ * schema input (`I`) + enriched fields (`TEnrich`) + middleware additions (`TInputAdd`).
+ */
+export type MergedInput<I, TEnrich, TInputAdd = {}> = [keyof TInputAdd] extends [
+  never,
+]
+  ? [I] extends [void | undefined]
+    ? TEnrich
+    : Prettify<I & TEnrich>
+  : [I] extends [void | undefined]
+    ? Prettify<TEnrich & TInputAdd>
+    : Prettify<I & TEnrich & TInputAdd>;
+
+export type MergedRootInput<TMiddlewares, TPlugins> = Prettify<
+  (TMiddlewares extends readonly any[]
+    ? SafeNextInput<
+        UnionToIntersection<InferMiddlewareNextInput<TMiddlewares[number]>>
+      >
+    : {}) &
+    (TPlugins extends readonly any[]
+      ? SafeNextInput<UnionToIntersection<InferPluginNextInput<TPlugins[number]>>>
+      : {})
+>;
 
 export type InferMiddlewareNextCtx<T> = T extends (...args: any[]) => infer R
   ? R extends Promise<infer PR>

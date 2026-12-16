@@ -9,6 +9,7 @@ import type {
 export class MemoryCache implements CacheAdapter {
   private cache = new Map<string, CacheEntry>();
   private tags = new Map<string, Set<string>>();
+  private keyTags = new Map<string, Set<string>>();
   private maxSize: number;
   private defaultTTL: number;
   private defaultStaleTime: number;
@@ -44,9 +45,6 @@ export class MemoryCache implements CacheAdapter {
     const result = await fn();
     if (result !== undefined && result !== null) {
       this.set(key, result, options);
-      if (options?.tags) {
-        this.addTag(key, options.tags);
-      }
     }
 
     return result;
@@ -59,10 +57,13 @@ export class MemoryCache implements CacheAdapter {
     const staleTime = parseWindow(options?.staleTime ?? this.defaultStaleTime);
     const now = Date.now();
 
-    // Evict oldest if at capacity
-    if (this.cache.size >= this.maxSize) {
-      const oldest = this.getOldestEntry();
-      if (oldest) this.cache.delete(oldest);
+    // Evict expired entries first, then oldest if still at capacity
+    if (!this.cache.has(key) && this.cache.size >= this.maxSize) {
+      this.evictExpired(now);
+      if (this.cache.size >= this.maxSize) {
+        const oldest = this.getOldestEntry();
+        if (oldest) this.evictKey(oldest);
+      }
     }
 
     if (options?.tags) {
@@ -90,7 +91,7 @@ export class MemoryCache implements CacheAdapter {
 
     // Check if expired
     if (Date.now() > entry.metadata.expiresAt) {
-      this.cache.delete(key);
+      this.evictKey(key);
       return undefined;
     }
 
@@ -112,29 +113,38 @@ export class MemoryCache implements CacheAdapter {
   }
 
   delete(key: string): boolean {
-    return this.cache.delete(key);
+    return this.evictKey(key);
   }
 
   clear(): void {
     this.cache.clear();
+    this.tags.clear();
+    this.keyTags.clear();
   }
 
   async addTag(key: string, tags: string | string[]): Promise<void> {
     tags = Array.isArray(tags) ? tags : [tags];
+
+    let keyTagSet = this.keyTags.get(key);
+    if (!keyTagSet && tags.length > 0) {
+      keyTagSet = new Set();
+      this.keyTags.set(key, keyTagSet);
+    }
 
     for (const tag of tags) {
       if (!this.tags.has(tag)) {
         this.tags.set(tag, new Set());
       }
       this.tags.get(tag)!.add(key);
+      keyTagSet!.add(tag);
     }
   }
 
   async invalidateByTag(tag: string): Promise<void> {
     const keys = this.tags.get(tag);
     if (keys) {
-      for (const key of keys) {
-        this.cache.delete(key);
+      for (const key of Array.from(keys)) {
+        this.evictKey(key);
       }
       this.tags.delete(tag);
     }
@@ -144,7 +154,7 @@ export class MemoryCache implements CacheAdapter {
     const regex = new RegExp(pattern.replace(/\*/g, ".*"));
     for (const [key] of this.cache) {
       if (regex.test(key)) {
-        this.cache.delete(key);
+        this.evictKey(key);
       }
     }
   }
@@ -155,6 +165,36 @@ export class MemoryCache implements CacheAdapter {
 
   size(): number {
     return this.cache.size;
+  }
+
+  private evictKey(key: string): boolean {
+    const deleted = this.cache.delete(key);
+    this.removeKeyFromTags(key);
+    return deleted;
+  }
+
+  private removeKeyFromTags(key: string): void {
+    const keyTagSet = this.keyTags.get(key);
+    if (!keyTagSet) return;
+
+    for (const tag of keyTagSet) {
+      const keys = this.tags.get(tag);
+      if (keys) {
+        keys.delete(key);
+        if (keys.size === 0) {
+          this.tags.delete(tag);
+        }
+      }
+    }
+    this.keyTags.delete(key);
+  }
+
+  private evictExpired(now: number): void {
+    for (const [key, entry] of this.cache.entries()) {
+      if (now > entry.metadata.expiresAt) {
+        this.evictKey(key);
+      }
+    }
   }
 
   private getOldestEntry(): string | undefined {

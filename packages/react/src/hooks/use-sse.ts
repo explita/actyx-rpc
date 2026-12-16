@@ -36,6 +36,9 @@ export function useSSE<T = any>(options: UseSSEOpts<T>): UseSSEResult<T> {
     onError,
     arrange,
     retryDelay,
+    method,
+    body,
+    reconnectOnClose,
   } = options;
 
   const [data, setData] = useState<T[]>(() => {
@@ -77,6 +80,15 @@ export function useSSE<T = any>(options: UseSSEOpts<T>): UseSSEResult<T> {
 
   const paramsStr = JSON.stringify(params);
   const headersStr = JSON.stringify(headers);
+  const bodyRef = useRef(body);
+  bodyRef.current = body;
+  const isPlainOrArrayBody =
+    body !== null &&
+    typeof body === "object" &&
+    (Array.isArray(body) ||
+      Object.getPrototypeOf(body) === Object.prototype ||
+      Object.getPrototypeOf(body) === null);
+  const bodyKey = isPlainOrArrayBody ? JSON.stringify(body) : body;
 
   const close = useCallback(() => {
     if (activeClientRef.current) {
@@ -138,6 +150,10 @@ export function useSSE<T = any>(options: UseSSEOpts<T>): UseSSEResult<T> {
           url,
           params: parsedParams,
           headers: parsedHeaders,
+          ...(method === "POST"
+            ? { method: "POST" as const, body: bodyRef.current }
+            : { method }),
+          reconnectOnClose,
           signal: localAbortController.signal,
           track: false,
           retryDelay,
@@ -291,6 +307,9 @@ export function useSSE<T = any>(options: UseSSEOpts<T>): UseSSEResult<T> {
     signal,
     maxHistory,
     retryDelay,
+    method,
+    bodyKey,
+    reconnectOnClose,
     close,
   ]);
 

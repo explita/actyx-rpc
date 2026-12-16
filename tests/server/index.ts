@@ -64,6 +64,7 @@ const proc = createProcedure({
     };
   },
 });
+// .use(({ next, ctx }) => next({ fromRoot: "yes" })).use(({ next, ctx }) => next({ fromRoot2: "yes" }));
 
 const p2 = proc.extend({
   createContext(ctx) {
@@ -116,8 +117,12 @@ const p4 = p3.extend({
   },
 });
 
-const md = proc.middleware<{ id: string }>()(async ({ ctx, input, next }) => {
-  return next({ fromExternalMw: "" });
+const md = proc.defineMiddleware<{ id: string; name: string }>()(async ({
+  ctx,
+  input,
+  next,
+}) => {
+  return next({ ctx: { fromExternalMw: "" }, input: { fromMw: true } });
 });
 
 const getData = proc

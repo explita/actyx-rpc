@@ -12,6 +12,7 @@ import type {
   HasRequiredKeys,
 } from "../types/main.js";
 import { globalRequestManager } from "../lib/request-manager.js";
+import { normalizeKey } from "../lib/utils.js";
 
 /**
  * React Suspense hook for executing and caching an Actyx RPC query procedure (with input schema).
@@ -57,19 +58,31 @@ export function useSuspenseQuery<
   proc: TProc,
   opts: [TInput] extends [void | undefined | never]
     ? never
-    : (HasRequiredKeys<TInput> extends true
-        ? Omit<
-            UseQueryOpts<TOutput, TQueryKey, TUnwrap, TSelectData, NoInfer<TInput>>,
-            "initialData" | "enabled"
-          > & {
-            input: NoInfer<TInput>;
-          }
-        : Omit<
-            UseQueryOpts<TOutput, TQueryKey, TUnwrap, TSelectData, NoInfer<TInput>>,
-            "initialData" | "enabled"
-          > & {
-            input?: NoInfer<TInput>;
-          }),
+    : HasRequiredKeys<TInput> extends true
+      ? Omit<
+          UseQueryOpts<
+            TOutput,
+            TQueryKey,
+            TUnwrap,
+            TSelectData,
+            NoInfer<TInput>
+          >,
+          "initialData" | "enabled"
+        > & {
+          input: NoInfer<TInput>;
+        }
+      : Omit<
+          UseQueryOpts<
+            TOutput,
+            TQueryKey,
+            TUnwrap,
+            TSelectData,
+            NoInfer<TInput>
+          >,
+          "initialData" | "enabled"
+        > & {
+          input?: NoInfer<TInput>;
+        },
   ...extraArgs: NoInfer<TArgs>
 ): UseSuspenseQueryResult<TOutput, TUnwrap, TSelectData>;
 
@@ -158,11 +171,7 @@ export function useSuspenseQuery<
 
   // Match useQuery's key computation exactly
   const queryKeyStr = opts?.queryKey
-    ? opts.queryKey
-        .map((i: any) =>
-          typeof i === "object" && i !== null ? JSON.stringify(i) : String(i),
-        )
-        .join("|")
+    ? normalizeKey(opts.queryKey)
     : serializedInput || serializedExtraArgs
       ? `__local__${localId}|${[serializedInput, serializedExtraArgs].filter(Boolean).join("|")}`
       : `__local__${localId}`;

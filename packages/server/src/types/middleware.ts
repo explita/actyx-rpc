@@ -3,6 +3,7 @@ import type {
   ErrorResponse,
   MaybePromise,
   MergeMeta,
+  NextMarker,
   Prettify,
   ProcedureType,
 } from "./misc.js";
@@ -11,18 +12,71 @@ import type {
  * Represents the result returned by a middleware function or `next()` invocation.
  *
  * Can be:
- * - `{ _isNext: true, ctx: NextCtx }`: Instructs the pipeline to continue to the next middleware or handler with updated context.
+ * - `NextMarker<NextCtx, NextInput>`: Instructs the pipeline to continue to the next middleware or handler with updated context and/or input.
  * - `Record<string, any>`: An early return / validation failure object that terminates execution and returns an error response.
- * - `void | undefined | null`: Continues execution with the existing context unmodified.
+ * - `void | undefined | null`: Continues execution with the existing context and input unmodified.
  *
  * @template NextCtx - New or updated context fields yielded by this middleware.
+ * @template NextInput - New or updated input fields yielded by this middleware.
  */
-export type MiddlewareResult<NextCtx> =
-  | { _isNext: true; ctx: NextCtx }
+export type MiddlewareResult<NextCtx, NextInput = never> =
+  | NextMarker<NextCtx, NextInput>
   | Record<string, any>
   | void
   | undefined
   | null;
+
+/**
+ * Execution options passed as the first argument to procedure middlewares and plugin `onBefore` hooks.
+ *
+ * @template TCtx - The context accumulated prior to this middleware.
+ * @template TInput - The validated and enriched input payload type.
+ * @template TMeta - Metadata record attached to the procedure.
+ * @template TName - The name of the procedure.
+ */
+export type MiddlewareOpts<
+  TCtx = any,
+  TInput = any,
+  TMeta = any,
+  TName extends string = string,
+> = {
+  /** Current procedure context merged with base procedure metadata and runtime fields. */
+  ctx: MergeMeta<TCtx, BaseContext<TMeta, TName>>;
+  /** Merged input object containing validated schema input and enriched fields. */
+  input: Prettify<TInput>;
+  /** The terminal procedure type being executed (e.g. `"query"`, `"mutation"`, `"webRoute"`, `"ws"`). */
+  type: ProcedureType;
+  /**
+   * Advances execution to the next middleware or terminal handler, optionally extending
+   * `ctx`, `input`, or both.
+   *
+   * - `next()` — continue with the current context and input.
+   * - `next({ tenantId })` — continue, merging `tenantId` into `ctx`.
+   * - `next({ tenantId, input: { slug } })` — continue, merging both.
+   * - `next({ ctx: { tenantId }, input: { slug } })` — explicit wrapper form.
+   *
+   * `ctx` and `input` are extracted as special keys; every other key is treated as
+   * a context field. Input extensions must be plain objects — procedure input is
+   * always an object.
+   */
+  next: {
+    <
+      NewCtx extends Record<string, unknown> = {},
+      NewInput extends Record<string, unknown> = {},
+    >(
+      ext?: { ctx?: NewCtx; input?: NewInput & Partial<NoInfer<TInput>> },
+    ): NextMarker<NewCtx, NewInput>;
+    <
+      NewCtx extends Record<string, unknown>,
+      NewInput extends Record<string, unknown> = {},
+    >(
+      ext: NewCtx & {
+        input?: NewInput & Partial<NoInfer<TInput>>;
+        ctx?: never;
+      },
+    ): NextMarker<Omit<NewCtx, "input">, NewInput>;
+  };
+};
 
 /**
  * A middleware function that intercepts procedure execution.
@@ -37,11 +91,12 @@ export type MiddlewareResult<NextCtx> =
  * @template NextCtx - New or overridden context fields introduced by this middleware.
  * @template TMeta - Metadata record attached to the procedure.
  * @template TName - The name of the procedure.
+ * @template NextInput - New or overridden input fields introduced by this middleware.
  *
  * @param opts - Execution options passed to the middleware.
  * @param opts.ctx - Current procedure context merged with metadata.
  * @param opts.input - Merged input object containing both validated input and enriched fields.
- * @param opts.next - Callback function to continue to the downstream middleware or terminal handler with optional context extensions.
+ * @param opts.next - Callback function to continue to the downstream middleware or terminal handler with optional context/input extensions.
  * @param args - Additional positional arguments forwarded to the procedure call.
  *
  * @returns A `MiddlewareResult` or promise of a `MiddlewareResult` indicating continuation or early termination.
@@ -52,6 +107,10 @@ export type MiddlewareResult<NextCtx> =
  *   const user = await verifyToken(ctx.token);
  *   return next({ user });
  * };
+ *
+ * const normalizingMiddleware: Middleware = async ({ input, next }) => {
+ *   return next({ input: { slug: toSlug(input.title) } });
+ * };
  * ```
  */
 export type Middleware<
@@ -61,17 +120,11 @@ export type Middleware<
   NextCtx,
   TMeta,
   TName extends string = string,
+  NextInput = {},
 > = (
-  opts: {
-    ctx: MergeMeta<Ctx, BaseContext<TMeta, TName>>;
-    input: Prettify<I & TEnrich>;
-    type: ProcedureType;
-    next: <NewCtx extends Record<string, unknown>>(
-      ctx?: NewCtx,
-    ) => MiddlewareResult<MergeMeta<Ctx, NewCtx>>;
-  },
+  opts: MiddlewareOpts<Ctx, Prettify<I & TEnrich>, TMeta, TName>,
   ...args: any[]
-) => MaybePromise<MiddlewareResult<MergeMeta<Ctx, NextCtx>>>;
+) => MaybePromise<MiddlewareResult<NextCtx, NextInput>>;
 
 /**
  * A modular lifecycle plugin for procedures.
@@ -109,13 +162,14 @@ export type Plugin<
   NextCtx,
   TMeta,
   TName extends string = string,
+  NextInput = {},
 > = {
   /**
    * Middleware function executed before the terminal handler runs.
    *
-   * Can inspect input and context, perform pre-flight checks, and extend context for downstream handlers.
+   * Can inspect input and context, perform pre-flight checks, and extend context and/or input for downstream handlers.
    */
-  onBefore?: Middleware<Ctx, TEnrich, I, NextCtx, TMeta, TName>;
+  onBefore?: Middleware<Ctx, TEnrich, I, NextCtx, TMeta, TName, NextInput>;
 
   /**
    * Lifecycle hook invoked after the terminal handler completes successfully.
@@ -166,27 +220,12 @@ export type Plugin<
     | { success: false; errors?: Record<string, string> };
 };
 
-export type RootMiddleware<
-  TCtx = any,
-  TEnrich = any,
-  TMeta = any,
-> = (
-  opts: {
-    ctx: MergeMeta<TCtx, BaseContext<TMeta, string>>;
-    input: Prettify<TEnrich>;
-    type: ProcedureType;
-    next: <NewCtx extends Record<string, unknown>>(
-      ctx?: NewCtx,
-    ) => MiddlewareResult<MergeMeta<TCtx, NewCtx>>;
-  },
+export type RootMiddleware<TCtx = any, TEnrich = any, TMeta = any> = (
+  opts: MiddlewareOpts<TCtx, TEnrich, TMeta>,
   ...args: any[]
 ) => MaybePromise<MiddlewareResult<any>>;
 
-export type RootPlugin<
-  TCtx = any,
-  TEnrich = any,
-  TMeta = any,
-> = {
+export type RootPlugin<TCtx = any, TEnrich = any, TMeta = any> = {
   onBefore?: RootMiddleware<TCtx, TEnrich, TMeta>;
   onAfter?: (
     ctx: MergeMeta<TCtx, BaseContext<TMeta, string>>,

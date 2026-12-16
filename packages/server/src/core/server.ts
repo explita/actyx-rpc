@@ -1,4 +1,5 @@
-import { mergeConfigs } from "../lib/utils.js";
+import { mergeConfigs, parseWindow } from "../lib/utils.js";
+import { ActyxError } from "../lib/error.js";
 import { MemoryCache } from "./cache/memory-cache.js";
 import {
   MemoryPubSub,
@@ -7,7 +8,7 @@ import {
 } from "../lib/pubsub.js";
 import type {
   CacheInvalidationOptionsInput,
-  RateLimitOptions,
+  RateLimitOptionsInput,
   WithCacheOptionsInput,
 } from "./cache/types.js";
 import { withCache } from "./cache/with-cache.js";
@@ -41,6 +42,7 @@ import type {
   InputCtx,
   Prettify,
   MergedRootCtx,
+  MergedRootInput,
 } from "../types/misc.js";
 import { RedisCache } from "./cache/redis-cache.js";
 import { getContext } from "./helpers/get-context.js";
@@ -120,7 +122,9 @@ export function createProcedure<
   void,
   any,
   GIM,
-  "unnamed"
+  "unnamed",
+  false,
+  MergedRootInput<TMiddlewares, TPlugins>
 > {
   const resolvedOpts = opts ?? {};
   const globalCache = resolvedOpts.cache ?? new MemoryCache();
@@ -258,13 +262,39 @@ export function createProcedure<
       },
 
       //@ts-ignore
-      rateLimit: (options?: RateLimitOptions<Ctx, I, TLocalMeta>) => {
+      rateLimit: <P extends unknown[] = any[]>(
+        options?: RateLimitOptionsInput<Ctx, I, TLocalMeta, TName, P>,
+      ) => {
+        const prevRules = nextConfig.rateLimit?.options
+          ? Array.isArray(nextConfig.rateLimit.options)
+            ? nextConfig.rateLimit.options
+            : [nextConfig.rateLimit.options]
+          : [];
+        const newRule = options ?? {};
+
+        // Static key collision check when stacking rules with identical window and no custom key fn
+        if (typeof newRule === "object" && !newRule.key) {
+          const newWindowMs = parseWindow(newRule.window ?? "1m");
+          for (const prev of prevRules) {
+            if (
+              typeof prev === "object" &&
+              !prev.key &&
+              parseWindow(prev.window ?? "1m") === newWindowMs
+            ) {
+              throw new ActyxError(
+                `Rate limit key collision detected for window "${newRule.window ?? "1m"}" (${newWindowMs}ms). Stacked .rateLimit() rules must use distinct windows or custom keys.`,
+                { reason: "RATE_LIMIT_KEY_COLLISION", statusCode: 500 },
+              );
+            }
+          }
+        }
+
         return procedureBuilder<I, Ctx, TLocalMeta, TICtx, TName>({
           ...nextConfig,
           rateLimit: {
             enabled: true,
             //@ts-ignore
-            options,
+            options: [...prevRules, newRule],
           },
         });
       },
@@ -305,16 +335,16 @@ export function createProcedure<
         });
       },
 
-      get context() {
+      context() {
         return getContext();
       },
 
-      middleware(mw?: any) {
-        // Supports both `middleware(mw)` and `middleware<ExpectedInput>()(mw)`.
+      defineMiddleware(mw?: any) {
+        // Supports both `defineMiddleware(mw)` and `defineMiddleware<ExpectedInput>()(mw)`.
         return mw === undefined ? (inner: any) => inner : mw;
       },
 
-      plugin(plugin?: any) {
+      definePlugin(plugin?: any) {
         return plugin === undefined ? (inner: any) => inner : plugin;
       },
 
@@ -573,11 +603,14 @@ export function createProcedure<
     };
   }
 
+  // The builder body is dynamically typed (`Ctx`/`TInputAdd` are enforced by the
+  // `ProcedureInstance` return annotation), so the root-level ctx/input additions
+  // inferred from `middlewares`/`plugins` are applied here.
   return procedureBuilder({
     meta: resolvedOpts.meta,
     middlewares: resolvedOpts.middlewares as any,
     plugins: resolvedOpts.plugins as any,
     name: "unnamed",
     validationHint: resolvedOpts.validationHint ?? "Invalid data provided",
-  });
+  }) as any;
 }

@@ -38,8 +38,8 @@ export function normalizeKey(
     | unknown[]
     | { getQueryKey: (...args: any[]) => unknown[] }
     | unknown,
-): string | undefined {
-  if (key === undefined || key === null) return undefined;
+): string {
+  if (key === undefined || key === null) return "";
   if (typeof key === "string") return key;
   if (
     typeof key === "object" &&
@@ -54,6 +54,7 @@ export function normalizeKey(
       .map((i) =>
         typeof i === "object" && i !== null ? JSON.stringify(i) : String(i),
       )
+      .filter(Boolean)
       .join("|");
   }
   return String(key);

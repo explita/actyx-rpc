@@ -290,3 +290,76 @@ export function isOnlyExtraInputs(val: unknown): boolean {
   return keys.length > 0 && keys.every((k) => EXTRA_INPUT_KEYS.has(k));
 }
 
+/** Objects whose own prototype is `Object.prototype` (or null) — safe to shallow-merge. */
+export function isPlainObject(val: unknown): val is Record<string, unknown> {
+  if (!isValidObj(val)) return false;
+  const proto = Object.getPrototypeOf(val);
+  return proto === Object.prototype || proto === null;
+}
+
+/**
+ * Normalizes a `next()` payload.
+ *
+ * Special keys are extracted and everything else is treated as context fields:
+ * - `ctx` — an object merged into the context
+ * - `input` — an object merged into the input
+ *
+ * So `next({ tenantId })`, `next({ tenantId, input: { slug } })`, and
+ * `next({ ctx: { tenantId }, input: { slug } })` are all valid.
+ */
+export function splitNextExtensions(payload: unknown): {
+  ctx?: Record<string, unknown>;
+  input?: unknown;
+} {
+  if (!isPlainObject(payload)) return {};
+
+  const { ctx, input, ...ctxFields } = payload;
+
+  const mergedCtx = {
+    ...(isPlainObject(ctx) ? ctx : {}),
+    ...ctxFields,
+  };
+
+  return {
+    ctx: Object.keys(mergedCtx).length > 0 ? mergedCtx : undefined,
+    input,
+  };
+}
+
+/**
+ * Shallow-merges a plain-object input extension onto the current input.
+ *
+ * Actyx procedures always receive object input, so extensions must be plain
+ * objects too; callers validate that before merging (non-objects are ignored
+ * here as a defensive no-op).
+ */
+export function mergeInputExtension(current: unknown, extension: unknown) {
+  if (extension === undefined) return current;
+  if (!isPlainObject(extension)) return current;
+  return isPlainObject(current) ? { ...current, ...extension } : extension;
+}
+
+/**
+ * Links an optional parent `AbortSignal` to a child `AbortController`, returning
+ * an unlink cleanup callback to detach the event listener.
+ */
+export function linkAbortSignal(
+  parent: AbortSignal | undefined,
+  child: AbortController,
+): () => void {
+  if (!parent) return () => {};
+  if (parent.aborted) {
+    if (!child.signal.aborted) {
+      child.abort(parent.reason);
+    }
+    return () => {};
+  }
+  const onAbort = () => {
+    if (!child.signal.aborted) {
+      child.abort(parent.reason);
+    }
+  };
+  parent.addEventListener("abort", onAbort, { once: true });
+  return () => parent.removeEventListener("abort", onAbort);
+}
+

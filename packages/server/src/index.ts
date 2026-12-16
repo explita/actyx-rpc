@@ -1,3 +1,4 @@
+export { ActyxError, type ActyxErrorOptions } from "./lib/error.js";
 export { createProcedure } from "./core/server.js";
 export {
   createRouter,
@@ -35,7 +36,14 @@ export type {
   InferOutput,
 } from "./types/procedure.js";
 
-export type { Middleware, Plugin, RootMiddleware, RootPlugin } from "./types/middleware.js";
+export type {
+  Middleware,
+  MiddlewareOpts,
+  MiddlewareResult,
+  Plugin,
+  RootMiddleware,
+  RootPlugin,
+} from "./types/middleware.js";
 export type {
   Prettify,
   ResolverResult,
@@ -51,6 +59,9 @@ export type {
   MutationResult,
   BuiltinFailureReason,
   RegisterCustomErrors,
+  RegisterResponse,
+  RegisteredQueryResponse,
+  RegisteredMutationResponse,
   CustomFailureReason,
   FailureReason,
   SSEEvent,
@@ -60,8 +71,12 @@ export type {
   ProcedureType,
   UnionToIntersection,
   InferMiddlewareNextCtx,
+  InferMiddlewareNextInput,
   InferPluginNextCtx,
+  InferPluginNextInput,
   MergedRootCtx,
+  MergedRootInput,
+  NextMarker,
 } from "./types/misc.js";
 export type {
   CacheAdapter,
@@ -71,6 +86,9 @@ export type {
   CacheConfig,
   CacheMetadata,
   RedisInstance,
+  RateLimitOptions,
+  RateLimitOptionsInput,
+  RateLimitConfig,
 } from "./core/cache/types.js";
 export type {
   CompressionOptions,

@@ -224,8 +224,10 @@ export type ClientUseQueryOpts<
   TQueryKey extends unknown[] = unknown[],
   TUnwrap extends boolean = false,
   TSelectData = Unwrap<TOutput, TUnwrap>,
+  TInput = any,
 > = Prettify<
-  UseQueryOpts<TOutput, TQueryKey, TUnwrap, TSelectData> & ClientHttpOpts
+  UseQueryOpts<TOutput, TQueryKey, TUnwrap, TSelectData, TInput> &
+    ClientHttpOpts
 >;
 
 export type ClientUseInfiniteQueryOpts<
@@ -332,6 +334,93 @@ export type QueryCall<T = unknown> = Promise<[T, null] | [null, ErrorResponse]>;
  * - `getQueryData` / `setQueryData`: Directly reads or updates the cached value.
  * - `useInfiniteQuery` / `usePaginatedQuery`: Available if the output conforms to a paginated shape.
  */
+type ClientInputQueryHooks<I, O, P extends unknown[]> =
+  HasRequiredKeys<I> extends true
+    ? {
+        useQuery: {
+          <
+            TUnwrap extends boolean = false,
+            TSelectData = Unwrap<O, TUnwrap>,
+            TInitialData extends QueryData<Unwrap<O, TUnwrap>> = QueryData<
+              Unwrap<O, TUnwrap>
+            >,
+          >(
+            opts: Omit<
+              ClientUseQueryOpts<O, unknown[], TUnwrap, TSelectData, I>,
+              "input"
+            > & {
+              initialData: TInitialData;
+              input: I;
+            },
+            ...args: P
+          ): QueryResult<O, TInitialData, TUnwrap, TSelectData>;
+          <
+            TUnwrap extends boolean = false,
+            TInitialData extends undefined = undefined,
+            TSelectData = Unwrap<O, TUnwrap>,
+          >(
+            opts: Omit<
+              ClientUseQueryOpts<O, unknown[], TUnwrap, TSelectData, I>,
+              "input"
+            > & {
+              initialData?: undefined;
+              input: I;
+            },
+            ...args: P
+          ): QueryResult<O, TInitialData, TUnwrap, TSelectData>;
+        };
+        useSuspenseQuery: <
+          TUnwrap extends boolean = false,
+          TSelectData = Unwrap<O, TUnwrap>,
+        >(
+          opts: Omit<
+            ClientUseQueryOpts<O, unknown[], TUnwrap, TSelectData, I>,
+            "initialData" | "enabled" | "input"
+          > & { input: I },
+          ...args: P
+        ) => UseSuspenseQueryResult<O, TUnwrap, TSelectData>;
+      }
+    : {
+        useQuery: {
+          <
+            TUnwrap extends boolean = false,
+            TSelectData = Unwrap<O, TUnwrap>,
+            TInitialData extends QueryData<Unwrap<O, TUnwrap>> = QueryData<
+              Unwrap<O, TUnwrap>
+            >,
+          >(
+            opts: ClientUseQueryOpts<O, unknown[], TUnwrap, TSelectData, I> & {
+              initialData: TInitialData;
+            },
+            ...args: P
+          ): QueryResult<O, TInitialData, TUnwrap, TSelectData>;
+          <
+            TUnwrap extends boolean = false,
+            TInitialData extends undefined = undefined,
+            TSelectData = Unwrap<O, TUnwrap>,
+          >(
+            opts?:
+              | (ClientUseQueryOpts<O, unknown[], TUnwrap, TSelectData, I> & {
+                  initialData?: undefined;
+                })
+              | undefined,
+            ...args: P
+          ): QueryResult<O, TInitialData, TUnwrap, TSelectData>;
+        };
+        useSuspenseQuery: <
+          TUnwrap extends boolean = false,
+          TSelectData = Unwrap<O, TUnwrap>,
+        >(
+          opts?:
+            | Omit<
+                ClientUseQueryOpts<O, unknown[], TUnwrap, TSelectData, I>,
+                "initialData" | "enabled"
+              >
+            | undefined,
+          ...args: P
+        ) => UseSuspenseQueryResult<O, TUnwrap, TSelectData>;
+      };
+
 export type ClientQueryCall<I, O, P extends unknown[] = []> = [I] extends
   | [void]
   | [undefined]
@@ -347,9 +436,14 @@ export type ClientQueryCall<I, O, P extends unknown[] = []> = [I] extends
             Unwrap<O, TUnwrap>
           >,
         >(
-          opts: ClientUseQueryOpts<O, unknown[], TUnwrap, TSelectData> & {
+          opts: ClientUseQueryOpts<
+            O,
+            unknown[],
+            TUnwrap,
+            TSelectData,
+            undefined
+          > & {
             initialData: TInitialData;
-            input?: undefined;
           },
           ...args: P
         ): QueryResult<O, TInitialData, TUnwrap, TSelectData>;
@@ -359,9 +453,14 @@ export type ClientQueryCall<I, O, P extends unknown[] = []> = [I] extends
           TSelectData = Unwrap<O, TUnwrap>,
         >(
           opts?:
-            | (ClientUseQueryOpts<O, unknown[], TUnwrap, TSelectData> & {
+            | (ClientUseQueryOpts<
+                O,
+                unknown[],
+                TUnwrap,
+                TSelectData,
+                undefined
+              > & {
                 initialData?: undefined;
-                input?: undefined;
               })
             | undefined,
           ...args: P
@@ -372,10 +471,10 @@ export type ClientQueryCall<I, O, P extends unknown[] = []> = [I] extends
         TSelectData = Unwrap<O, TUnwrap>,
       >(
         opts?:
-          | (Omit<
-              ClientUseQueryOpts<O, unknown[], TUnwrap, TSelectData>,
+          | Omit<
+              ClientUseQueryOpts<O, unknown[], TUnwrap, TSelectData, undefined>,
               "initialData" | "enabled"
-            > & { input?: undefined })
+            >
           | undefined,
         ...args: P
       ) => UseSuspenseQueryResult<O, TUnwrap, TSelectData>;
@@ -457,45 +556,10 @@ export type ClientQueryCall<I, O, P extends unknown[] = []> = [I] extends
           ) => ClientUseWSResult<ExtractPaginatedItem<O>, O>;
         }
       : {})
-  : {
+  : ({
       (input: I, ...args: P): QueryCall<O>;
       (input: I, opts: ClientHttpOpts, ...args: P): QueryCall<O>;
-      useQuery: {
-        <
-          TUnwrap extends boolean = false,
-          TSelectData = Unwrap<O, TUnwrap>,
-          TInitialData extends QueryData<Unwrap<O, TUnwrap>> = QueryData<
-            Unwrap<O, TUnwrap>
-          >,
-        >(
-          opts: ClientUseQueryOpts<O, unknown[], TUnwrap, TSelectData> & {
-            initialData: TInitialData;
-            input: I;
-          },
-          ...args: P
-        ): QueryResult<O, TInitialData, TUnwrap, TSelectData>;
-        <
-          TUnwrap extends boolean = false,
-          TInitialData extends undefined = undefined,
-          TSelectData = Unwrap<O, TUnwrap>,
-        >(
-          opts: ClientUseQueryOpts<O, unknown[], TUnwrap, TSelectData> & {
-            initialData?: undefined;
-            input: I;
-          },
-          ...args: P
-        ): QueryResult<O, TInitialData, TUnwrap, TSelectData>;
-      };
-      useSuspenseQuery: <
-        TUnwrap extends boolean = false,
-        TSelectData = Unwrap<O, TUnwrap>,
-      >(
-        opts: Omit<
-          ClientUseQueryOpts<O, unknown[], TUnwrap, TSelectData>,
-          "initialData" | "enabled"
-        > & { input: I },
-        ...args: P
-      ) => UseSuspenseQueryResult<O, TUnwrap, TSelectData>;
+    } & ClientInputQueryHooks<I, O, P> & {
       invalidate: {
         (): void;
         (
@@ -547,7 +611,7 @@ export type ClientQueryCall<I, O, P extends unknown[] = []> = [I] extends
         input?: I | { input?: I; queryKey?: unknown[] },
         ...args: P
       ) => void;
-    } & (IsPaginated<O> extends true
+    }) & (IsPaginated<O> extends true
       ? {
           useInfiniteQuery: (
             opts: HasRequiredKeys<WithoutCursor<I>> extends true
@@ -862,4 +926,20 @@ export type ClientInstance<T> = ClientRouterMethods<T> & {
   //  * Alias for `$batch()`. Returns real-time batching and link deduplication metrics.
   //  */
   // getBatchMetrics: () => BatchMetrics;
+};
+
+export type AnyProcedure =
+  | ((...args: any[]) => Promise<any>)
+  | ((...args: any[]) => AsyncIterable<any>)
+  | ((...args: any[]) => (wsContext: any) => Promise<void>)
+  // | ProcedureDefinition<any, any, any>
+  | {
+      _def: {
+        type: string;
+        [key: string]: any;
+      };
+    };
+
+export type RouterRecord = {
+  [key: string]: AnyProcedure | RouterRecord;
 };

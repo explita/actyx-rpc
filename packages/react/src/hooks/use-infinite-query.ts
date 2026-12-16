@@ -25,7 +25,11 @@ import type {
 } from "../types/main.js";
 import { useQueryClient } from "../provider.js";
 import { globalRequestManager } from "../lib/request-manager.js";
-import { defaultSyncSelection, parseWindow } from "../lib/utils.js";
+import {
+  defaultSyncSelection,
+  normalizeKey,
+  parseWindow,
+} from "../lib/utils.js";
 import { Timeout } from "../types/misc.js";
 import type { QueryState } from "../types/query-client.js";
 import { useClientFilter } from "./use-client-filter.js";
@@ -179,7 +183,7 @@ export function useInfiniteQuery<
   const localId = useId();
 
   const queryKey = opts?.queryKey
-    ? opts.queryKey.map(String).join("|")
+    ? normalizeKey(opts.queryKey)
     : `__local_inf__${localId}`;
 
   const queryDefaults = queryClient.getQueryDefaults(queryKey);
@@ -326,63 +330,65 @@ export function useInfiniteQuery<
     Array.isArray((resolvedInitialData as any).pages) &&
     (resolvedInitialData as any).pages.length > 0;
 
-  if (
-    existingState?.isSuccess &&
-    existingData &&
-    !isInfData &&
-    !hasInitialData
-  ) {
-    const liftedData = {
-      pages: [existingData],
-      pageParams: (initialPageParam !== undefined
-        ? [initialPageParam]
-        : []) as (string | number)[],
-    };
-    queryClient.setQueryState(
-      queryKey,
-      {
-        data: liftedData,
-        error: undefined,
-        isFetching: false,
-        isError: false,
-        isSuccess: true,
-        updatedAt: existingState.updatedAt || Date.now(),
-        isFetched: true,
-      },
-      { silent: true },
-    );
-  } else if (
-    !queryClient.getQueryState(queryKey) &&
-    existingState &&
-    isInfData &&
-    !isKeyChange
-  ) {
-    queryClient.setQueryState(
-      queryKey,
-      {
-        ...existingState,
-      },
-      { silent: true },
-    );
-  } else if (!existingState || (isKeyChange && hasInitialData)) {
-    queryClient.setQueryState(
-      queryKey,
-      {
-        data: resolvedInitialData || {
-          pages: [],
-          pageParams: (initialPageParam !== undefined
-            ? [initialPageParam]
-            : []) as (string | number)[],
+  if (enabled || hasInitialData || !!existingState) {
+    if (
+      existingState?.isSuccess &&
+      existingData &&
+      !isInfData &&
+      !hasInitialData
+    ) {
+      const liftedData = {
+        pages: [existingData],
+        pageParams: (initialPageParam !== undefined
+          ? [initialPageParam]
+          : []) as (string | number)[],
+      };
+      queryClient.setQueryState(
+        queryKey,
+        {
+          data: liftedData,
+          error: undefined,
+          isFetching: false,
+          isError: false,
+          isSuccess: true,
+          updatedAt: existingState.updatedAt || Date.now(),
+          isFetched: true,
         },
-        error: undefined,
-        isFetching: false,
-        isError: false,
-        isSuccess: !!resolvedInitialData,
-        updatedAt: resolvedInitialData ? Date.now() : undefined,
-        isFetched: !!resolvedInitialData,
-      },
-      { silent: true },
-    );
+        { silent: true },
+      );
+    } else if (
+      !queryClient.getQueryState(queryKey) &&
+      existingState &&
+      isInfData &&
+      !isKeyChange
+    ) {
+      queryClient.setQueryState(
+        queryKey,
+        {
+          ...existingState,
+        },
+        { silent: true },
+      );
+    } else if (!existingState || (isKeyChange && hasInitialData)) {
+      queryClient.setQueryState(
+        queryKey,
+        {
+          data: resolvedInitialData || {
+            pages: [],
+            pageParams: (initialPageParam !== undefined
+              ? [initialPageParam]
+              : []) as (string | number)[],
+          },
+          error: undefined,
+          isFetching: false,
+          isError: false,
+          isSuccess: !!resolvedInitialData,
+          updatedAt: resolvedInitialData ? Date.now() : undefined,
+          isFetched: !!resolvedInitialData,
+        },
+        { silent: true },
+      );
+    }
   }
 
   const defaultSnapshotRef = useRef<QueryState>({

@@ -4,6 +4,7 @@
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { createHandler } from "../../packages/server/src/adapters/next/index.js";
+import { createProcedure } from "../../packages/server/src/core/server.js";
 
 // Mock the next-headers module so the adapter doesn't need actual Next.js
 vi.mock("../../packages/server/src/adapters/next/next-headers.js", () => ({
@@ -431,6 +432,34 @@ describe("createHandler", () => {
 
       expect(res.status).toBe(204);
       expect(executed).not.toHaveBeenCalled();
+    });
+
+    it("should emit X-RateLimit-* and Retry-After headers from rate-limited procedures", async () => {
+      const proc = createProcedure({
+        createContext: () => ({ ok: true, ctx: { userId: "http-u1" } }),
+      })
+        .rateLimit({ limit: 1, window: "1m" })
+        .query(async () => ({ ok: true }));
+
+      const handler = createHandler({ ping: proc });
+
+      const res1 = await handler(
+        new Request("http://localhost/api/rpc/ping", { method: "GET" }),
+        { params: Promise.resolve({ rpc: ["ping"] }) },
+      );
+      expect(res1.status).toBe(200);
+      expect(res1.headers.get("X-RateLimit-Limit")).toBe("1");
+      expect(res1.headers.get("X-RateLimit-Remaining")).toBe("0");
+      expect(Number(res1.headers.get("X-RateLimit-Reset"))).toBeGreaterThan(0);
+
+      const res2 = await handler(
+        new Request("http://localhost/api/rpc/ping", { method: "GET" }),
+        { params: Promise.resolve({ rpc: ["ping"] }) },
+      );
+      expect(res2.status).toBe(429);
+      expect(res2.headers.get("X-RateLimit-Limit")).toBe("1");
+      expect(res2.headers.get("X-RateLimit-Remaining")).toBe("0");
+      expect(Number(res2.headers.get("Retry-After"))).toBeGreaterThanOrEqual(1);
     });
   });
 });

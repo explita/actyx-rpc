@@ -16,9 +16,9 @@ import {
   hasFile,
   parseDirectCallArgs,
   parseHookArgs,
-  scopeQueryKey,
 } from "./client-helpers.js";
 import { getBatchManager } from "./client-batcher.js";
+import { buildQueryKey, scopeQueryKey } from "./query-key.js";
 
 function resolveSSEUrl(
   baseUrl: string,
@@ -38,6 +38,39 @@ function resolveSSEUrl(
   ).toString();
 }
 
+function buildSSERequestPayload(
+  baseParams: Record<string, any>,
+  input: any,
+  extraArgs: any[],
+  opts?: any,
+) {
+  const sseParams: Record<string, any> = { ...baseParams };
+  const isPost = opts?.method === "POST";
+  let sseBody = opts?.body;
+
+  if (isPost) {
+    if (
+      sseBody === undefined &&
+      (input !== undefined || extraArgs.length > 0)
+    ) {
+      sseBody = {
+        ...(input !== undefined ? { input } : {}),
+        ...(extraArgs.length > 0 ? { args: extraArgs } : {}),
+      };
+    }
+  } else {
+    if (input !== undefined) {
+      sseParams.input =
+        typeof input === "object" ? JSON.stringify(input) : input;
+    }
+    if (extraArgs.length > 0) {
+      sseParams.args = JSON.stringify(extraArgs);
+    }
+  }
+
+  return { sseParams, sseBody };
+}
+
 function resolveWSUrl(
   baseUrl: string,
   clientOpts: CreateClientOptions,
@@ -50,24 +83,6 @@ function resolveWSUrl(
   }
   const cleanPath = httpUrl.pathname.replace(/\/$/, "");
   return `${wsProto}//${httpUrl.host}${cleanPath}/${procName}${httpUrl.search}`;
-}
-
-function buildQueryKey(
-  path: string[],
-  customKey: any[] | undefined,
-  input: any,
-  extraArgs: any[] = [],
-  suffix?: string,
-): any[] {
-  const scoped = scopeQueryKey(path, customKey);
-  if (scoped) return scoped;
-  const base =
-    input !== undefined
-      ? [...path, input, ...extraArgs]
-      : extraArgs.length > 0
-        ? [...path, ...extraArgs]
-        : [...path];
-  return suffix ? [...base, suffix] : base;
 }
 
 function parseProcedureArgs(args: any[]): {
@@ -110,7 +125,10 @@ function parseProcedureArgs(args: any[]): {
       "ws" in first ||
       "queryOpts" in first ||
       "onData" in first ||
-      "maxHistory" in first;
+      "maxHistory" in first ||
+      "method" in first ||
+      "body" in first ||
+      "reconnectOnClose" in first;
     if (isHookOpts) {
       return { input: undefined, opts: first, extraArgs };
     }
@@ -166,39 +184,43 @@ export function createProxy(
         ? "POST"
         : clientOpts.queryMethod || "GET";
 
-    const directPromise = executeFetch(
-      baseUrl,
-      clientOpts,
-      path.join("."),
-      input,
-      { defaultMethod: inferredDefaultMethod, ...opts },
-      extraArgs,
-    );
+    let directPromise: Promise<any> | null = null;
+    const getDirectPromise = () => {
+      if (!directPromise) {
+        directPromise = executeFetch(
+          baseUrl,
+          clientOpts,
+          path.join("."),
+          input,
+          { defaultMethod: inferredDefaultMethod, ...opts },
+          extraArgs,
+        );
+      }
+      return directPromise;
+    };
 
     let activeSSE: any = null;
 
     const resultObject: any = {
       then(onfulfilled?: any, onrejected?: any) {
-        return directPromise.then(onfulfilled, onrejected);
+        return getDirectPromise().then(onfulfilled, onrejected);
       },
       catch(onrejected?: any) {
-        return directPromise.catch(onrejected);
+        return getDirectPromise().catch(onrejected);
       },
       finally(onfinally?: any) {
-        return directPromise.finally(onfinally);
+        return getDirectPromise().finally(onfinally);
       },
       async *[Symbol.asyncIterator]() {
         const { SSEClient } = await import("../client/sse.js");
         const procName = path.join(".");
         const sseUrl = resolveSSEUrl(baseUrl, clientOpts, procName);
-        const sseParams: Record<string, any> = {};
-        if (input !== undefined) {
-          sseParams.input =
-            typeof input === "object" ? JSON.stringify(input) : input;
-        }
-        if (extraArgs.length > 0) {
-          sseParams.args = JSON.stringify(extraArgs);
-        }
+        const { sseParams, sseBody } = buildSSERequestPayload(
+          {},
+          input,
+          extraArgs,
+          opts,
+        );
 
         const clientHeaders =
           typeof clientOpts.headers === "function"
@@ -208,6 +230,9 @@ export function createProxy(
         activeSSE = await SSEClient({
           url: sseUrl,
           params: sseParams,
+          method: opts?.method,
+          body: sseBody,
+          reconnectOnClose: opts?.reconnectOnClose,
           headers: {
             ...clientHeaders,
             ...opts?.headers,
@@ -439,18 +464,20 @@ export function createProxy(
       }
       if (prop === "useSSE" || prop === "useStream") {
         return (...rawArgs: any[]) => {
-          const { input, opts } = parseHookArgs(rawArgs);
+          const { input, opts, extraArgs } = parseHookArgs(rawArgs);
           const procName = path.join(".");
-          const sseParams: Record<string, any> = { ...(opts?.params || {}) };
-          if (input !== undefined) {
-            sseParams.input =
-              typeof input === "object" ? JSON.stringify(input) : input;
-          }
+          const { sseParams, sseBody } = buildSSERequestPayload(
+            opts?.params || {},
+            input,
+            extraArgs,
+            opts,
+          );
 
           return useSSE({
             ...opts,
             url: opts?.url ?? resolveSSEUrl(baseUrl, clientOpts, procName),
             params: sseParams,
+            ...(sseBody !== undefined ? { body: sseBody } : {}),
           });
         };
       }

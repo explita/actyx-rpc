@@ -50,13 +50,17 @@ function StockTicker({ symbol }) {
 
 | Option       | Type                     | Default | Description                                                                 |
 | :----------- | :----------------------- | :------ | :-------------------------------------------------------------------------- |
-| `url`        | `string`                 | —       | The HTTP SSE endpoint.                                                      |
-| `params`     | `Record<string, string>` | —       | Query parameters to append to the URL.                                      |
-| `headers`    | `Record<string, string>` | —       | Custom headers to pass with request.                                        |
-| `enabled`    | `boolean`                | `true`  | Toggle to conditionally connect/disconnect.                                 |
-| `maxHistory` | `number`                 | —       | Number of event payloads to accumulate in the `data` array before eviction. |
-| `onData`     | `(data, event) => void`  | —       | Callback run on each event.                                                 |
-| `onError`    | `(error) => void`        | —       | Callback run on connection error.                                           |
+| `url`              | `string`                                     | —       | The HTTP SSE endpoint.                                                      |
+| `method`           | `"GET" \| "POST"`                            | `"GET"` | HTTP method used to initiate the stream (`"POST"` supports JSON `body` payloads). |
+| `body`             | `unknown`                                    | —       | Request body sent when `method` is `"POST"` (plain objects/arrays are JSON-serialized). |
+| `params`           | `Record<string, string>`                     | —       | Query parameters to append to the URL.                                      |
+| `headers`          | `Record<string, string>`                     | —       | Custom headers to pass with request.                                        |
+| `enabled`          | `boolean`                                    | `true`  | Toggle to conditionally connect/disconnect.                                 |
+| `maxHistory`       | `number`                                     | `100`   | Number of event payloads to accumulate in the `data` array before eviction. |
+| `retryDelay`       | `WindowTime`                                 | `3000`  | Reconnect delay on error/drop (`0` disables reconnection).                  |
+| `reconnectOnClose` | `boolean`                                    | `false` | Whether to reconnect after the server finishes cleanly (keep `false` for finite/LLM streams). |
+| `onData`           | `(data, event) => void`                      | —       | Callback run on each event.                                                 |
+| `onError`          | `(error) => void`                            | —       | Callback run on connection error.                                           |
 
 ### Returned Properties
 

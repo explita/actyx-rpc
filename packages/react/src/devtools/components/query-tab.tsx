@@ -210,7 +210,7 @@ export const QueryTab: React.FC<QueryTabProps> = ({
                         whiteSpace: "nowrap",
                       }}
                     >
-                      {parsed.path.map((seg, i) => (
+                      {parsed.path.filter(Boolean).map((seg, i) => (
                         <React.Fragment key={i}>
                           {i > 0 && (
                             <span

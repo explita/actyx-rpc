@@ -1,3 +1,6 @@
+/**
+ * @vitest-environment node
+ */
 import { describe, it, expect, vi } from "vitest";
 import { createProcedure } from "../../packages/server/src/core/server.js";
 
@@ -73,5 +76,64 @@ describe("Resilience: Timeouts", () => {
     expect(result).toBe("ok");
     // Implementation detail: if it didn't clean up, vitest might hang if the timeout was very long,
     // but here we just ensure basic success.
+  });
+
+  it("should abort ctx.signal and procedure.context().signal when timeout fires", async () => {
+    const procedure = createProcedure({
+      inputMode: "form",
+      createContext: () => ({ ok: true, ctx: {} }),
+    });
+
+    let capturedCtxSignal: AbortSignal | undefined;
+    let capturedAmbientSignal: AbortSignal | undefined;
+    let sawAbortEvent = false;
+
+    const proc = procedure.timeout({ ms: 20 }).query(async ({ ctx }) => {
+      capturedCtxSignal = ctx.signal;
+      capturedAmbientSignal = procedure.context().signal;
+      ctx.signal.addEventListener("abort", () => {
+        sawAbortEvent = true;
+      });
+      await new Promise((r) => setTimeout(r, 80));
+      return "done";
+    });
+
+    const [result, error] = await proc();
+    expect(result).toBeNull();
+    expect(error?.reason).toBe("TIMEOUT");
+    expect(error?.statusCode).toBe(504);
+    expect(capturedCtxSignal?.aborted).toBe(true);
+    expect(capturedAmbientSignal?.aborted).toBe(true);
+    expect(sawAbortEvent).toBe(true);
+  });
+
+  it("should link req.signal to ctx.signal and stop retrying once aborted", async () => {
+    const procedure = createProcedure({
+      inputMode: "form",
+      createContext: () => ({ ok: true, ctx: {} }),
+    });
+
+    let attempts = 0;
+    let seenSignalAborted = false;
+    const reqController = new AbortController();
+
+    const proc = procedure
+      .retry({ attempts: 5, initialDelay: 40 })
+      .webRoute(async ({ ctx }) => {
+        attempts++;
+        ctx.signal.addEventListener("abort", () => {
+          seenSignalAborted = true;
+        });
+        reqController.abort("client_disconnected");
+        throw new Error("TRANSIENT");
+      });
+
+    const req = new Request("http://localhost/abort-test", {
+      signal: reqController.signal,
+    });
+    const res = await proc(req, {});
+    expect(res.status).toBe(500);
+    expect(attempts).toBe(1); // Stopped retrying immediately on abort
+    expect(seenSignalAborted).toBe(true);
   });
 });

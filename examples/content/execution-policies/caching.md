@@ -84,13 +84,15 @@ import { RedisCache, createProcedure } from "@explita/actyx-rpc";
 const redis = new Redis({ host: "localhost", port: 6379 });
 const redisCache = new RedisCache(redis, {
   prefix: "myapp:cache:",
-  defaultTTL: 300, // seconds
+  defaultTTL: "5m", // WindowTime string or milliseconds
 });
 
 const procedure = createProcedure({
   cache: redisCache,
 });
 ```
+
+`RedisCache` stores tag indexes in Redis Sorted Sets (`ZSET`) synced to each entry's TTL (`EX`), pruning expired entries automatically on write and keeping shared tags alive until their longest-lived key expires.
 
 ### Custom Cache Adapter
 To implement a custom cache (e.g., memcached, cloudflare KV), implement the `CacheAdapter` interface:
@@ -101,14 +103,14 @@ interface CacheAdapter {
   set<T>(
     key: string,
     data: T,
-    options?: { ttl?: WindowTime; staleTime?: WindowTime },
+    options?: { ttl?: WindowTime; staleTime?: WindowTime; tags?: string[] },
   ): Promise<void> | void;
   isStale(key: string): Promise<boolean> | boolean;
   delete(key: string): Promise<boolean> | boolean;
   clear(): Promise<void> | void;
   clearByPattern?(pattern: string): Promise<void> | void;
   invalidateByTag?(tag: string): Promise<void> | void;
-  addTag?(key: string, tags: string | string[]): Promise<void> | void;
+  addTag?(key: string, tags: string | string[], ttl?: WindowTime): Promise<void>;
 }
 ```
 

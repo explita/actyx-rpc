@@ -1,5 +1,6 @@
 import { type Middleware } from "../../types/middleware.js";
 import type { ErrorResponse } from "../../types/misc.js";
+import { isPlainObject, mergeInputExtension } from "../../lib/utils.js";
 
 export async function runMiddlewares(
   middlewares: Middleware<any, any, any, any, any>[],
@@ -8,15 +9,39 @@ export async function runMiddlewares(
   next: any,
   args: any[],
   baseError: Partial<ErrorResponse>,
-): Promise<{ ctx: any; shouldContinue: boolean; errorResponse?: any }> {
+): Promise<{
+  ctx: any;
+  input: any;
+  shouldContinue: boolean;
+  errorResponse?: any;
+}> {
   const currentCtx = ctx;
+  let currentInput = input;
 
   for (const mw of middlewares) {
-    const mwResult = await (mw as any)({ ctx: currentCtx, input, next, type: currentCtx.type }, ...args);
+    const mwResult = await (mw as any)(
+      { ctx: currentCtx, input: currentInput, next, type: currentCtx.type },
+      ...args,
+    );
 
     if (mwResult && typeof mwResult === "object" && "_isNext" in mwResult) {
       // Continue to next middleware
-      Object.assign(currentCtx, mwResult.ctx);
+      if (mwResult.input !== undefined && !isPlainObject(mwResult.input)) {
+        return {
+          ctx: currentCtx,
+          input: currentInput,
+          shouldContinue: false,
+          errorResponse: {
+            ...baseError,
+            message: "Middleware input extensions must be plain objects",
+            reason: "INVALID_MIDDLEWARE_INPUT",
+            statusCode: 500,
+          },
+        };
+      }
+
+      if (mwResult.ctx) Object.assign(currentCtx, mwResult.ctx);
+      currentInput = mergeInputExtension(currentInput, mwResult.input);
     } else if (mwResult && typeof mwResult === "object") {
       // Early return or error from middleware
       const parsed = parseMiddlewareResponse(
@@ -25,6 +50,7 @@ export async function runMiddlewares(
 
       return {
         ctx: currentCtx,
+        input: currentInput,
         shouldContinue: false,
         errorResponse: {
           ...baseError,
@@ -38,7 +64,7 @@ export async function runMiddlewares(
     }
   }
 
-  return { ctx: currentCtx, shouldContinue: true };
+  return { ctx: currentCtx, input: currentInput, shouldContinue: true };
 }
 
 function parseMiddlewareResponse(data: Record<string, unknown>) {

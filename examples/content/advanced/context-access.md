@@ -33,7 +33,7 @@ function doSomething(ctx: MyContext) {
 
 There are two primary methods to access procedure context during handler execution:
 
-### 1. `procedure.context` (Recommended)
+### 1. `procedure.context()` (Recommended)
 
 Access the context directly on your procedure builder instance. This is highly ergonomic because **type inference works automatically** without needing any manual generic declarations.
 
@@ -46,7 +46,7 @@ import { procedure } from "@/rpc";
 
 export async function getPostsList() {
   // ✅ Fully typed to match the rpc.ts builder context structure
-  const { tenantId, db } = procedure.context; 
+  const { tenantId, db } = procedure.context(); 
   return await db.posts.findMany({ where: { tenantId } });
 }
 
@@ -128,7 +128,7 @@ export const uploadFile = procedure
 
 | Utility | Description | Scope | Type Safety |
 | :--- | :--- | :--- | :--- |
-| `procedure.context` | Accesses the active procedure context on the builder instance. | Active procedure stack | **Automatic** (inferred from builder) |
+| `procedure.context()` | Accesses the active procedure context on the builder instance. | Active procedure stack | **Automatic** (inferred from builder) |
 | `getContext<T>()` | Standalone function to read active context anywhere. | Active procedure stack | Manual generic (`getContext<MyContext>()`) |
 | `getRequest()` | Standalone function to read the ambient Web `Request`. | HTTP requests (`createHandler`) | Returns `Request \| undefined` |
 | `getHttpContext()` | Accesses `{ req, context }` ambient storage. | HTTP requests (`createHandler`) | Returns `HttpContext \| undefined` |
@@ -138,9 +138,9 @@ export const uploadFile = procedure
 
 ## Context Error Safeguards
 
-Both `procedure.context` and `getContext()` will throw a descriptive runtime error if called outside an active handler invocation stack:
+Both `procedure.context()` and `getContext()` will throw a descriptive runtime error if called outside an active handler invocation stack:
 
 ```
 [Actyx RPC] No active procedure context found.
-getContext() and procedure.context can only be used inside a handler (query, mutation, stream, or sse).
+getContext() and procedure.context() can only be used inside a handler (query, mutation, stream, or sse).
 ```

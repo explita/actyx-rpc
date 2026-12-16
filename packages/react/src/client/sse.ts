@@ -41,7 +41,39 @@ export type SSEConnectionOptions = {
    * @default 3000
    */
   retryDelay?: WindowTime;
-};
+  /**
+   * Whether to reconnect after the server gracefully finishes the stream (`done: true`).
+   * Finite streams (like LLM responses) finish cleanly when `false`.
+   * @default false
+   */
+  reconnectOnClose?: boolean;
+} & (
+  | {
+      /**
+       * HTTP method used to initiate the SSE stream.
+       * Use `"POST"` when sending large JSON payloads or conversation histories.
+       * @default "GET"
+       */
+      method?: "GET";
+      /**
+       * Request body sent when `method` is `"POST"`.
+       * Plain objects are automatically JSON-serialized with `Content-Type: application/json`.
+       */
+      body?: undefined;
+    }
+  | {
+      /**
+       * HTTP method used to initiate the SSE stream.
+       * Use `"POST"` when sending large JSON payloads or conversation histories.
+       */
+      method: "POST";
+      /**
+       * Request body sent when `method` is `"POST"`.
+       * Plain objects are automatically JSON-serialized with `Content-Type: application/json`.
+       */
+      body?: unknown;
+    }
+);
 
 /**
  * Connects to an SSE endpoint and yields typed events.
@@ -145,17 +177,47 @@ export async function SSEClient<T = any>(
             url.searchParams.set("lastEventId", lastEventId);
           }
 
+          const method = options.method ?? "GET";
+          const headers: Record<string, string> = {
+            ...options.headers,
+            Accept: "text/event-stream",
+            "Cache-Control": "no-cache",
+            ...(lastEventId ? { "Last-Event-ID": lastEventId } : {}),
+          };
+
+          let requestBody: BodyInit | undefined = undefined;
+          if (method !== "GET" && options.body !== undefined) {
+            const isBodyInit =
+              typeof options.body === "string" ||
+              (typeof FormData !== "undefined" &&
+                options.body instanceof FormData) ||
+              (typeof Blob !== "undefined" && options.body instanceof Blob) ||
+              (typeof URLSearchParams !== "undefined" &&
+                options.body instanceof URLSearchParams) ||
+              ArrayBuffer.isView(options.body) ||
+              options.body instanceof ArrayBuffer ||
+              (typeof ReadableStream !== "undefined" &&
+                options.body instanceof ReadableStream);
+            if (isBodyInit) {
+              requestBody = options.body as BodyInit;
+            } else {
+              requestBody = JSON.stringify(options.body);
+              if (
+                !Object.keys(headers).some(
+                  (k) => k.toLowerCase() === "content-type",
+                )
+              ) {
+                headers["Content-Type"] = "application/json";
+              }
+            }
+          }
+
           const response = await fetch(url, {
-            headers: {
-              ...options.headers,
-              Accept: "text/event-stream",
-              "Cache-Control": "no-cache",
-              // Connection: "keep-alive",
-              ...(lastEventId ? { "Last-Event-ID": lastEventId } : {}),
-            },
+            method,
+            headers,
+            ...(requestBody !== undefined ? { body: requestBody } : {}),
             signal: controller.signal,
             credentials: "include",
-            // keepalive: true,
           });
 
           if (!response.ok || !response.body) {
@@ -187,11 +249,15 @@ export async function SSEClient<T = any>(
           const reader = response.body.getReader();
           const decoder = new TextDecoder();
           let buffer = "";
+          let reachedEof = false;
 
           try {
             while (!isClosed) {
               const { done, value } = await reader.read();
-              if (done) break;
+              if (done) {
+                reachedEof = true;
+                break;
+              }
 
               buffer += decoder.decode(value, { stream: true });
               const lines = buffer.split("\n\n");
@@ -254,6 +320,20 @@ export async function SSEClient<T = any>(
           } finally {
             controller.abort();
             reader.releaseLock();
+          }
+
+          if (reachedEof) {
+            if (streamId) {
+              actyxStreamTracker.updateStatus(streamId, "disconnected");
+            }
+            if (!options.reconnectOnClose || retryDelay <= 0) {
+              isClosed = true;
+              if (typeof window !== "undefined") {
+                window.removeEventListener("online", onOnline);
+              }
+              break;
+            }
+            await new Promise((resolve) => setTimeout(resolve, retryDelay));
           }
         } catch (error) {
           if (streamId) {

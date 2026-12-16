@@ -3,6 +3,45 @@
 All notable changes to this package will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.13.0] - 2026-12-16
+
+### Added
+
+- **Middleware Input Extension (`next({ ctx, input })`)**:
+  - `next()` can now extend the procedure input in addition to the context. `ctx` and `input` are reserved keys extracted from the payload; every other key is merged into `ctx`. So `next({ tenantId })`, `next({ tenantId, input: { slug } })`, and `next({ ctx: { tenantId }, input: { slug } })` are all valid (mixing a top-level `ctx` with shorthand fields is rejected).
+  - Plain-object extensions are shallow-merged onto the current input. Since procedure input is always an object, non-object extensions are rejected at runtime with `INVALID_MIDDLEWARE_INPUT` (and at the type level).
+  - Input additions are fully type-propagated: downstream middlewares, terminal handlers (`query`, `mutation`, `sse`, `ws`, `webRoute`), `mock`, the `.cache()` / `.invalidate()` / `.rateLimit()` callbacks, `ctx.cache.invalidate`, and `InferInput` all observe the accumulated input shape (via the new `ProcedureInstance` `TInputAdd` generic, `MergedInput`, `MergeInput`, `MergedRootInput`, `InferMiddlewareNextInput`, and `InferPluginNextInput`).
+  - Root-level `createProcedure({ middlewares, plugins })` and `.extend()` propagate input additions the same way.
+
+- **Stacked `.rateLimit()` Rules, Key Collision Detection & Dynamic Factory Support**:
+  - `.rateLimit()` can now be stacked multiple times on a procedure (e.g. pairing a short burst/cooldown rule with an hourly/daily quota) without overwriting earlier rules; blocked requests never burn quota on remaining stacked rules.
+  - Rate limit cache keys are automatically namespaced by normalized window (`ratelimit:<windowMs>:<key>`), and colliding rules report `RATE_LIMIT_KEY_COLLISION` (throwing `CacheKeyException` at builder time for static same-window rules, and returning `[null, error]` with `statusCode: 500` at runtime).
+  - `RateLimitOptions.key` and `.rateLimit()` factories now receive `(opts: { ctx, input }, ...args)` with optional `<P extends unknown[]>` tuple generics and `null`/`undefined` dynamic bypass support (`RateLimitOptionsInput`), and schema-less `.webRoute()` routes consistently pass `({ ctx, input }, req, options)` to both `.cache()` and `.rateLimit()`.
+  - Added `cost`, `skip`, and `headers` options to `.rateLimit()`, emitting `X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Reset`, and `Retry-After` (on `429`) headers on `createHandler` and `.webRoute()` HTTP responses.
+- **`AbortSignal` Propagation (`ctx.signal`)**:
+  - Exposed `ctx.signal` on `BaseContext` linked to `req.signal` (for HTTP/SSE disconnects) and per-attempt `.timeout()` `AbortController` timers (visible in both `ctx.signal` and `procedure.context().signal`).
+  - `.retry()` stops retrying immediately if `ctx.signal` has aborted, and `createHandler` forwards `req.signal` to `createSSEResponse`.
+- **`ActyxError` Class & Static Helpers**:
+  - Added `ActyxError` (`new ActyxError(message, options?)` / `new ActyxError(options)`) and static helpers (`badRequest`, `validation`, `unauthorized`, `forbidden`, `notFound`, `conflict`, `rateLimited`, `internal`) with automatic `statusCode` mapping from `reason` (`DEFAULT_STATUS_BY_REASON`) and non-enumerable `cause` handling so thrown errors convert cleanly into `[null, error]` tuples.
+- **Global Response Contract (`RegisterResponse`)**:
+  - Added `RegisterResponse` declaration merging (`ActyxRPC.RegisterResponse` / `@explita/actyx-rpc`) along with `RegisteredQueryResponse` and `RegisteredMutationResponse` to optionally enforce a standard return shape (`response`, `query`, `mutation`) across `.query()` and `.mutation()` handlers.
+
+### Changed
+
+- **Renamed Procedure Declaration Helpers (`defineMiddleware`, `definePlugin`)**:
+  - Renamed `procedure.middleware()` → `procedure.defineMiddleware()` and `procedure.plugin()` → `procedure.definePlugin()` to distinguish pure reusable declarations from chainable `.use()` / builder methods returning a `ProcedureInstance`.
+- **`procedure.context()` Method Instead of Getter**:
+  - Changed `procedure.context` from a property getter to a method call (`procedure.context()`) to avoid throwing during object inspection, spreading, or module-scope destructuring.
+- **`next()` Returns a Narrow `NextMarker`**:
+  - `MiddlewareOpts.next` now returns `NextMarker<NextCtx, NextInput>` (a single object type) instead of the wider `MiddlewareResult` union, and `Middleware`/`Plugin` gained a trailing `NextInput` generic. Context/input folding (`MergeMeta` / `MergeInput`) moved into `.use()`, so middleware-contributed types are inferred deterministically.
+
+### Fixed
+
+- **Cache Tag Expiration & Cleanup (`MemoryCache`, `RedisCache`, `withCache`)**:
+  - `MemoryCache` now prunes expired, evicted, deleted, cleared, and pattern-cleared keys from its `tags` map (via a reverse `keyTags` index and `evictExpired` sweep during capacity eviction) so expired entries do not leak in tag sets.
+  - `RedisCache` now stores tag indexes as Redis Sorted Sets (`ZSET` scored by `expiresAt` ms), converts `addTag` TTLs to seconds (fixing 1000× longer tag TTLs and falling back to `defaultTTL` instead of `defaultStaleTime`), prunes expired ZSET members on write via `ZREMRANGEBYSCORE`, preserves the longest active member's TTL on shared tags, excludes `:tag:*` index keys from `size()`/`keys()`, and resets legacy `SET` tag keys cleanly on `WRONGTYPE`.
+  - `withCache` now passes the resolved `ttl` to `cache.addTag(cacheKey, tags, ttl)`.
+
 ## [0.12.0] - 2026-11-26
 
 ### Added

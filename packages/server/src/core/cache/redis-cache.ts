@@ -9,7 +9,17 @@ import type {
 } from "./types.js";
 import { getStaleAt, isStale, parseWindow } from "../../lib/utils.js";
 
+function isWrongTypeError(err: unknown): boolean {
+  return Boolean(
+    err &&
+      typeof err === "object" &&
+      "message" in err &&
+      String((err as any).message).includes("WRONGTYPE"),
+  );
+}
+
 export class RedisCache implements CacheAdapter {
+  private static readonly NO_EXPIRY_SCORE = 8_640_000_000_000_000;
   public redis: Redis;
   private prefix: string;
   private defaultTTL: number;
@@ -32,6 +42,14 @@ export class RedisCache implements CacheAdapter {
 
   private getKey(key: string): string {
     return `${this.prefix}${key}`;
+  }
+
+  private getTagKey(tag: string): string {
+    return `${this.prefix}:tag:${tag}`;
+  }
+
+  private isTagKey(redisKey: string): boolean {
+    return redisKey.startsWith(`${this.prefix}:tag:`);
   }
 
   async sets<T>(
@@ -84,14 +102,14 @@ export class RedisCache implements CacheAdapter {
 
     const ttlSeconds = Math.ceil(ttl / 1000);
 
-    if (options?.tags) {
-      this.addTag(key, options.tags, options.ttl);
-    }
-
     if (ttlSeconds > 0) {
       await this.redis.set(redisKey, serialized, "EX", ttlSeconds);
     } else {
       await this.redis.set(redisKey, serialized);
+    }
+
+    if (options?.tags) {
+      await this.addTag(key, options.tags, ttl);
     }
   }
 
@@ -109,7 +127,14 @@ export class RedisCache implements CacheAdapter {
       }
 
       if (options?.tags) {
-        this.addTag(key, options.tags, options.ttl);
+        const remainingTtl = Number.isFinite(cached.metadata.expiresAt)
+          ? cached.metadata.expiresAt - Date.now()
+          : 0;
+        await this.addTag(
+          key,
+          options.tags,
+          remainingTtl > 0 ? remainingTtl : options.ttl,
+        );
       }
 
       return cached.data;
@@ -118,10 +143,6 @@ export class RedisCache implements CacheAdapter {
     const result = await fn();
     if (result !== undefined && result !== null) {
       await this.set(key, result, options);
-
-      if (options?.tags) {
-        this.addTag(key, options.tags, options.ttl);
-      }
     }
 
     return result;
@@ -177,27 +198,86 @@ export class RedisCache implements CacheAdapter {
     ttl?: WindowTime,
   ): Promise<void> {
     const tagList = Array.isArray(tags) ? tags : [tags];
-    const pipeline = this.redis.pipeline();
-    const parsedTTL = parseWindow(ttl ?? this.defaultStaleTime);
+    if (tagList.length === 0) return;
 
+    const now = Date.now();
+    const ttlMs = ttl !== undefined ? parseWindow(ttl) : this.defaultTTL;
+    const hasTTL = Number.isFinite(ttlMs) && ttlMs > 0;
+    const ttlSeconds = hasTTL ? Math.ceil(ttlMs / 1000) : 0;
+    const expiresAt = hasTTL ? now + ttlMs : RedisCache.NO_EXPIRY_SCORE;
+
+    const pipeline = this.redis.pipeline();
     for (const tag of tagList) {
-      const tagKey = `${this.prefix}:tag:${tag}`;
-      pipeline.sadd(tagKey, key);
-      pipeline.expire(tagKey, parsedTTL); // TTL for tag index
+      const tagKey = this.getTagKey(tag);
+      pipeline.zremrangebyscore(tagKey, "-inf", now - 1);
+      pipeline.pttl(tagKey);
+      pipeline.zadd(tagKey, expiresAt, key);
     }
 
-    await pipeline.exec();
+    const results = await pipeline.exec();
+    const ttlPipeline = this.redis.pipeline();
+    let hasTTLUpdates = false;
+    const wrongTypeTags: string[] = [];
+
+    for (let i = 0; i < tagList.length; i++) {
+      const remErr = results?.[i * 3]?.[0];
+      const pttlRes = results?.[i * 3 + 1];
+      const addErr = results?.[i * 3 + 2]?.[0];
+
+      if (
+        isWrongTypeError(remErr) ||
+        isWrongTypeError(pttlRes?.[0]) ||
+        isWrongTypeError(addErr)
+      ) {
+        wrongTypeTags.push(tagList[i]);
+        continue;
+      }
+
+      const currentPttl = typeof pttlRes?.[1] === "number" ? pttlRes[1] : -2;
+      const tagKey = this.getTagKey(tagList[i]);
+
+      if (!hasTTL) {
+        if (currentPttl >= 0) {
+          ttlPipeline.persist(tagKey);
+          hasTTLUpdates = true;
+        }
+      } else if (
+        currentPttl === -2 ||
+        (currentPttl >= 0 && ttlMs > currentPttl)
+      ) {
+        ttlPipeline.expire(tagKey, ttlSeconds);
+        hasTTLUpdates = true;
+      }
+    }
+
+    for (const tag of wrongTypeTags) {
+      const tagKey = this.getTagKey(tag);
+      ttlPipeline.del(tagKey);
+      ttlPipeline.zadd(tagKey, expiresAt, key);
+      if (hasTTL) ttlPipeline.expire(tagKey, ttlSeconds);
+      hasTTLUpdates = true;
+    }
+
+    if (hasTTLUpdates) {
+      await ttlPipeline.exec();
+    }
   }
 
   async invalidateByTag(tag: string): Promise<void> {
-    const tagKey = `${this.prefix}:tag:${tag}`;
-    const keys = await this.redis.smembers(tagKey);
+    const tagKey = this.getTagKey(tag);
+    const now = Date.now();
+    let keys: string[];
 
-    if (keys.length === 0) return;
+    try {
+      keys = await this.redis.zrangebyscore(tagKey, now, "+inf");
+    } catch (err) {
+      if (!isWrongTypeError(err)) throw err;
+      keys = await this.redis.smembers(tagKey);
+    }
 
     const pipeline = this.redis.pipeline();
 
-    // Delete all cache keys
+    // Delete all active cache keys
     for (const key of keys) {
       pipeline.del(this.getKey(key));
     }
@@ -264,16 +344,16 @@ export class RedisCache implements CacheAdapter {
   async size(): Promise<number> {
     const pattern = `${this.prefix}*`;
     const keys = await this.redis.keys(pattern);
-    // Filter out meta keys
-    return keys.filter((k) => !k.endsWith(":meta")).length;
+    // Filter out meta and tag index keys
+    return keys.filter((k) => !k.endsWith(":meta") && !this.isTagKey(k)).length;
   }
 
   async keys(): Promise<string[]> {
     const pattern = `${this.prefix}*`;
     const keys = await this.redis.keys(pattern);
-    // Return keys without prefix and filter out meta keys
+    // Return keys without prefix and filter out meta and tag index keys
     return keys
-      .filter((k) => !k.endsWith(":meta"))
+      .filter((k) => !k.endsWith(":meta") && !this.isTagKey(k))
       .map((k) => k.slice(this.prefix.length));
   }
 }

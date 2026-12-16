@@ -4,7 +4,7 @@ import type {
   CacheInvalidationConfig,
   CacheInvalidationOptionsInput,
   RateLimitConfig,
-  RateLimitOptions,
+  RateLimitOptionsInput,
   WithCacheOptionsInput,
 } from "../core/cache/types.js";
 import type {
@@ -34,11 +34,15 @@ import type {
   InputMode,
   InputParams,
   MaybePromise,
+  MergeInput,
   MergeMeta,
+  MergedInput,
   MutationResult,
   PlusMeta,
   Prettify,
   QueryResult,
+  RegisteredMutationResponse,
+  RegisteredQueryResponse,
   SchemaResolver,
   SchemaOrStandard,
   InferSchemaOutput,
@@ -46,6 +50,8 @@ import type {
   WSEvent,
   ProcedureType,
   ExtraInput,
+  MergedRootCtx,
+  MergedRootInput,
 } from "./misc.js";
 
 export interface ProcedureDefinition<
@@ -106,7 +112,7 @@ export type ProcedureConfig<
  * Provides a chainable API to configure procedure metadata, input/output validation,
  * authorization guards, resilience policies (caching, retries, rate limiting, circuit breaker,
  * timeouts, compression), middlewares, and terminal endpoints (`query`, `mutation`,
- * `stream`, `sse`, `webRoute`, `ws`).
+ * `sse`, `webRoute`, `ws`).
  *
  * @template Ctx - The accumulated context type available to handlers, middlewares, and guards.
  * @template TEnrich - The enriched input data injected into procedure inputs.
@@ -116,6 +122,7 @@ export type ProcedureConfig<
  * @template GIM - The global or effective input mode (`strict`, `form`, `patch`, etc.).
  * @template TName - The assigned name of this procedure.
  * @template TMocked - Whether this procedure is currently configured in mock mode.
+ * @template TInputAdd - Input fields contributed by previously attached middlewares/plugins.
  */
 export interface ProcedureInstance<
   Ctx,
@@ -126,6 +133,7 @@ export interface ProcedureInstance<
   GIM extends InputMode = InputMode, //Global Input Mode
   TName extends string = string,
   TMocked extends boolean = false,
+  TInputAdd = {},
 > {
   // Configurable meta data
 
@@ -148,7 +156,17 @@ export interface ProcedureInstance<
   name: <NextName extends string>(
     name: NextName,
   ) => Omit<
-    ProcedureInstance<Ctx, TEnrich, TMeta, I, ICtx, GIM, NextName, TMocked>,
+    ProcedureInstance<
+      Ctx,
+      TEnrich,
+      TMeta,
+      I,
+      ICtx,
+      GIM,
+      NextName,
+      TMocked,
+      TInputAdd
+    >,
     "extend" | "name"
   >;
 
@@ -178,7 +196,8 @@ export interface ProcedureInstance<
       ICtx,
       GIM,
       TName,
-      TMocked
+      TMocked,
+      TInputAdd
     >,
     "extend" | "meta"
   >;
@@ -197,7 +216,17 @@ export interface ProcedureInstance<
   summary: (
     text: string,
   ) => Omit<
-    ProcedureInstance<Ctx, TEnrich, TMeta, I, ICtx, GIM, TName, TMocked>,
+    ProcedureInstance<
+      Ctx,
+      TEnrich,
+      TMeta,
+      I,
+      ICtx,
+      GIM,
+      TName,
+      TMocked,
+      TInputAdd
+    >,
     "summary"
   >;
 
@@ -215,7 +244,17 @@ export interface ProcedureInstance<
   description: (
     text: string,
   ) => Omit<
-    ProcedureInstance<Ctx, TEnrich, TMeta, I, ICtx, GIM, TName, TMocked>,
+    ProcedureInstance<
+      Ctx,
+      TEnrich,
+      TMeta,
+      I,
+      ICtx,
+      GIM,
+      TName,
+      TMocked,
+      TInputAdd
+    >,
     "description" | "summary"
   >;
 
@@ -239,7 +278,17 @@ export interface ProcedureInstance<
   output: <S extends SchemaOrStandard<Record<string, any>>>(
     resolver: S,
   ) => Omit<
-    ProcedureInstance<Ctx, TEnrich, TMeta, I, ICtx, GIM, TName, TMocked>,
+    ProcedureInstance<
+      Ctx,
+      TEnrich,
+      TMeta,
+      I,
+      ICtx,
+      GIM,
+      TName,
+      TMocked,
+      TInputAdd
+    >,
     "output" | "description" | "summary"
   >;
 
@@ -279,9 +328,10 @@ export interface ProcedureInstance<
       NextICtx,
       GIM,
       TName,
-      TMocked
+      TMocked,
+      TInputAdd
     >,
-    "input" | "extend" | "middleware" | "plugin" | "name" | "meta"
+    "input" | "extend" | "defineMiddleware" | "definePlugin" | "name" | "meta"
   >;
 
   /**
@@ -303,21 +353,41 @@ export interface ProcedureInstance<
     (
       options: CacheInvalidationOptionsInput<
         Prettify<MergeMeta<Ctx, BaseContext<TMeta, TName>>>,
-        [I] extends [void] ? TEnrich : Prettify<TEnrich & I>,
+        MergedInput<I, TEnrich, TInputAdd>,
         any[]
       >,
     ): Pick<
-      ProcedureInstance<Ctx, TEnrich, TMeta, I, ICtx, GIM, TName, TMocked>,
+      ProcedureInstance<
+        Ctx,
+        TEnrich,
+        TMeta,
+        I,
+        ICtx,
+        GIM,
+        TName,
+        TMocked,
+        TInputAdd
+      >,
       "mutation" | "webRoute"
     >;
     <P extends unknown[]>(
       options: CacheInvalidationOptionsInput<
         Prettify<MergeMeta<Ctx, BaseContext<TMeta, TName>>>,
-        [I] extends [void] ? TEnrich : Prettify<TEnrich & I>,
+        MergedInput<I, TEnrich, TInputAdd>,
         P
       >,
     ): Pick<
-      ProcedureInstance<Ctx, TEnrich, TMeta, I, ICtx, GIM, TName, TMocked>,
+      ProcedureInstance<
+        Ctx,
+        TEnrich,
+        TMeta,
+        I,
+        ICtx,
+        GIM,
+        TName,
+        TMocked,
+        TInputAdd
+      >,
       "mutation" | "webRoute"
     >;
   };
@@ -347,8 +417,24 @@ export interface ProcedureInstance<
       context: any,
     ) => MaybePromise<boolean | Partial<ErrorResponse>>,
   ) => Omit<
-    ProcedureInstance<Ctx, TEnrich, TMeta, I, ICtx, GIM, TName, TMocked>,
-    "input" | "extend" | "middleware" | "plugin" | "name" | "meta" | "authorize"
+    ProcedureInstance<
+      Ctx,
+      TEnrich,
+      TMeta,
+      I,
+      ICtx,
+      GIM,
+      TName,
+      TMocked,
+      TInputAdd
+    >,
+    | "input"
+    | "extend"
+    | "defineMiddleware"
+    | "definePlugin"
+    | "name"
+    | "meta"
+    | "authorize"
   >;
 
   // Resilience
@@ -372,7 +458,17 @@ export interface ProcedureInstance<
   circuitBreaker: (
     options?: CircuitBreakerOptions,
   ) => Pick<
-    ProcedureInstance<Ctx, TEnrich, TMeta, I, ICtx, GIM, TName, TMocked>,
+    ProcedureInstance<
+      Ctx,
+      TEnrich,
+      TMeta,
+      I,
+      ICtx,
+      GIM,
+      TName,
+      TMocked,
+      TInputAdd
+    >,
     | "query"
     | "mutation"
     | "webRoute"
@@ -408,11 +504,21 @@ export interface ProcedureInstance<
     (
       options: WithCacheOptionsInput<
         Prettify<MergeMeta<Ctx, BaseContext<TMeta, TName>>>,
-        [I] extends [void | undefined] ? TEnrich : Prettify<TEnrich & I>,
+        MergedInput<I, TEnrich, TInputAdd>,
         any[]
       >,
     ): Pick<
-      ProcedureInstance<Ctx, TEnrich, TMeta, I, ICtx, GIM, TName, TMocked>,
+      ProcedureInstance<
+        Ctx,
+        TEnrich,
+        TMeta,
+        I,
+        ICtx,
+        GIM,
+        TName,
+        TMocked,
+        TInputAdd
+      >,
       | "query"
       | "mutation"
       | "webRoute"
@@ -430,11 +536,21 @@ export interface ProcedureInstance<
     <P extends unknown[]>(
       options: WithCacheOptionsInput<
         Prettify<MergeMeta<Ctx, BaseContext<TMeta, TName>>>,
-        [I] extends [void | undefined] ? TEnrich : Prettify<TEnrich & I>,
+        MergedInput<I, TEnrich, TInputAdd>,
         P
       >,
     ): Pick<
-      ProcedureInstance<Ctx, TEnrich, TMeta, I, ICtx, GIM, TName, TMocked>,
+      ProcedureInstance<
+        Ctx,
+        TEnrich,
+        TMeta,
+        I,
+        ICtx,
+        GIM,
+        TName,
+        TMocked,
+        TInputAdd
+      >,
       | "query"
       | "mutation"
       | "webRoute"
@@ -470,7 +586,17 @@ export interface ProcedureInstance<
   retry: (
     options?: RetryOptions,
   ) => Pick<
-    ProcedureInstance<Ctx, TEnrich, TMeta, I, ICtx, GIM, TName, TMocked>,
+    ProcedureInstance<
+      Ctx,
+      TEnrich,
+      TMeta,
+      I,
+      ICtx,
+      GIM,
+      TName,
+      TMocked,
+      TInputAdd
+    >,
     | "query"
     | "mutation"
     | "webRoute"
@@ -505,7 +631,17 @@ export interface ProcedureInstance<
   timeout: (
     options?: TimeoutOptions,
   ) => Pick<
-    ProcedureInstance<Ctx, TEnrich, TMeta, I, ICtx, GIM, TName, TMocked>,
+    ProcedureInstance<
+      Ctx,
+      TEnrich,
+      TMeta,
+      I,
+      ICtx,
+      GIM,
+      TName,
+      TMocked,
+      TInputAdd
+    >,
     | "query"
     | "webRoute"
     | "cache"
@@ -539,7 +675,17 @@ export interface ProcedureInstance<
   compress: (
     options?: CompressionOptions,
   ) => Pick<
-    ProcedureInstance<Ctx, TEnrich, TMeta, I, ICtx, GIM, TName, TMocked>,
+    ProcedureInstance<
+      Ctx,
+      TEnrich,
+      TMeta,
+      I,
+      ICtx,
+      GIM,
+      TName,
+      TMocked,
+      TInputAdd
+    >,
     | "query"
     | "mutation"
     | "webRoute"
@@ -571,24 +717,78 @@ export interface ProcedureInstance<
    *   .mutation(async () => { ... });
    * ```
    */
-  rateLimit: (
-    options?: RateLimitOptions<Ctx, I, TMeta, TName>,
-  ) => Pick<
-    ProcedureInstance<Ctx, TEnrich, TMeta, I, ICtx, GIM, TName, TMocked>,
-    | "query"
-    | "mutation"
-    | "webRoute"
-    | "cache"
-    | "invalidate"
-    | "retry"
-    | "timeout"
-    | "compress"
-    | "circuitBreaker"
-    | "telemetry"
-    | "authorize"
-    | "mock"
-    | "output"
-  >;
+  rateLimit: {
+    (
+      options?: RateLimitOptionsInput<
+        Prettify<MergeMeta<Ctx, BaseContext<TMeta, TName>>>,
+        MergedInput<I, TEnrich, TInputAdd>,
+        TMeta,
+        TName,
+        any[]
+      >,
+    ): Pick<
+      ProcedureInstance<
+        Ctx,
+        TEnrich,
+        TMeta,
+        I,
+        ICtx,
+        GIM,
+        TName,
+        TMocked,
+        TInputAdd
+      >,
+      | "query"
+      | "mutation"
+      | "webRoute"
+      | "cache"
+      | "invalidate"
+      | "retry"
+      | "timeout"
+      | "compress"
+      | "rateLimit"
+      | "circuitBreaker"
+      | "telemetry"
+      | "authorize"
+      | "mock"
+      | "output"
+    >;
+    <P extends unknown[]>(
+      options?: RateLimitOptionsInput<
+        Prettify<MergeMeta<Ctx, BaseContext<TMeta, TName>>>,
+        MergedInput<I, TEnrich, TInputAdd>,
+        TMeta,
+        TName,
+        P
+      >,
+    ): Pick<
+      ProcedureInstance<
+        Ctx,
+        TEnrich,
+        TMeta,
+        I,
+        ICtx,
+        GIM,
+        TName,
+        TMocked,
+        TInputAdd
+      >,
+      | "query"
+      | "mutation"
+      | "webRoute"
+      | "cache"
+      | "invalidate"
+      | "retry"
+      | "timeout"
+      | "compress"
+      | "rateLimit"
+      | "circuitBreaker"
+      | "telemetry"
+      | "authorize"
+      | "mock"
+      | "output"
+    >;
+  };
 
   // Mocking
 
@@ -612,19 +812,27 @@ export interface ProcedureInstance<
     handler: (
       opts: {
         ctx: MergeMeta<Ctx, BaseContext<TMeta, TName>>;
-        input: [I] extends [void | undefined]
-          ? Prettify<TEnrich & ExtraInput>
-          : Prettify<I & TEnrich & ExtraInput>;
+        input: Prettify<MergedInput<I, TEnrich, TInputAdd> & ExtraInput>;
       },
       req: Request,
       context: any,
     ) => MaybePromise<T>,
   ) => Omit<
-    ProcedureInstance<Ctx, TEnrich, TMeta, I, ICtx, GIM, TName, true>,
+    ProcedureInstance<
+      Ctx,
+      TEnrich,
+      TMeta,
+      I,
+      ICtx,
+      GIM,
+      TName,
+      true,
+      TInputAdd
+    >,
     | "input"
     | "extend"
-    | "middleware"
-    | "plugin"
+    | "defineMiddleware"
+    | "definePlugin"
     | "name"
     | "meta"
     | "mock"
@@ -649,7 +857,17 @@ export interface ProcedureInstance<
    * ```
    */
   telemetry: () => Pick<
-    ProcedureInstance<Ctx, TEnrich, TMeta, I, ICtx, GIM, TName, TMocked>,
+    ProcedureInstance<
+      Ctx,
+      TEnrich,
+      TMeta,
+      I,
+      ICtx,
+      GIM,
+      TName,
+      TMocked,
+      TInputAdd
+    >,
     | "query"
     | "mutation"
     | "webRoute"
@@ -684,75 +902,96 @@ export interface ProcedureInstance<
    * });
    * ```
    */
-  use: (<NextCtx = Ctx>(
+  use: (<NextCtx = {}, NextInput = {}>(
     mw: Middleware<
       Ctx,
       TEnrich,
-      [I] extends [void | undefined] ? TEnrich : Prettify<I & TEnrich>,
+      MergedInput<I, TEnrich, TInputAdd>,
       NextCtx,
       any,
-      any
+      any,
+      NextInput
     >,
   ) => Omit<
     ProcedureInstance<
-      Prettify<Ctx & NextCtx>,
+      MergeMeta<Ctx, NextCtx>,
       TEnrich,
       TMeta,
       I,
       ICtx,
       GIM,
       TName,
-      TMocked
+      TMocked,
+      MergeInput<TInputAdd, NextInput>
     >,
-    "input" | "extend" | "middleware" | "plugin" | "name" | "meta"
+    [I] extends [void | undefined]
+      ? "extend"
+      :
+          | "input"
+          | "extend"
+          | "defineMiddleware"
+          | "definePlugin"
+          | "name"
+          | "meta"
   >) &
-    (<NextCtx = Ctx>(
+    (<NextCtx = {}, NextInput = {}>(
       plugin: Plugin<
         Ctx,
         TEnrich,
-        [I] extends [void | undefined] ? TEnrich : Prettify<I & TEnrich>,
+        MergedInput<I, TEnrich, TInputAdd>,
         NextCtx,
         TMeta,
-        string
+        string,
+        NextInput
       >,
     ) => Omit<
       ProcedureInstance<
-        Prettify<Ctx & NextCtx>,
+        MergeMeta<Ctx, NextCtx>,
         TEnrich,
         TMeta,
         I,
         ICtx,
         GIM,
         TName,
-        TMocked
+        TMocked,
+        MergeInput<TInputAdd, NextInput>
       >,
-      "input" | "extend" | "middleware" | "plugin" | "name" | "meta"
+      [I] extends [void | undefined]
+        ? "extend"
+        :
+            | "input"
+            | "extend"
+            | "defineMiddleware"
+            | "definePlugin"
+            | "name"
+            | "meta"
     >);
 
   /**
    * Declare a reusable middleware.
    *
-   * - `middleware(mw)` infers `NextCtx` from `mw`'s return type.
-   * - `middleware<ExpectedInput>()(mw)` additionally constrains `input` to
+   * - `defineMiddleware(mw)` infers `NextCtx` and `NextInput` from `mw`'s return type.
+   * - `defineMiddleware<ExpectedInput>()(mw)` additionally constrains `input` to
    *   `ExpectedInput`. The extra `()` is required because TypeScript cannot
    *   infer a trailing type parameter (`NextCtx`) while an earlier one
-   *   (`ExpectedInput`) is supplied explicitly — the `()` defers `NextCtx`
-   *   inference to the inner call.
+   *   (`ExpectedInput`) is supplied explicitly — the `()` defers inference
+   *   to the inner call.
    */
-  middleware: {
-    <NextCtx = Ctx>(
+  defineMiddleware: {
+    <NextCtx = {}, NextInput = {}>(
       mw: Middleware<
         Ctx,
         TEnrich,
-        [I] extends [void | undefined] ? TEnrich : Prettify<I & TEnrich>,
+        MergedInput<I, TEnrich, TInputAdd>,
         Prettify<NextCtx>,
         TMeta,
-        string
+        string,
+        NextInput
       >,
     ): typeof mw;
     <ExpectedInput = unknown>(
       ...args: []
-    ): <NextCtx = Ctx>(
+    ): <NextCtx = {}, NextInput = {}>(
       mw: Middleware<
         Ctx,
         TEnrich,
@@ -761,7 +1000,8 @@ export interface ProcedureInstance<
           : Prettify<I & TEnrich>,
         Prettify<NextCtx>,
         TMeta,
-        string
+        string,
+        NextInput
       >,
     ) => typeof mw;
   };
@@ -769,24 +1009,25 @@ export interface ProcedureInstance<
   /**
    * Declare a reusable plugin.
    *
-   * - `plugin(p)` infers `NextCtx` from `p`'s return type.
-   * - `plugin<ExpectedInput>()(p)` additionally constrains `input` to
-   *   `ExpectedInput`. The extra `()` defers `NextCtx` inference to the inner call.
+   * - `definePlugin(p)` infers `NextCtx` and `NextInput` from `p`'s return type.
+   * - `definePlugin<ExpectedInput>()(p)` additionally constrains `input` to
+   *   `ExpectedInput`. The extra `()` defers inference to the inner call.
    */
-  plugin: {
-    <NextCtx = Ctx>(
+  definePlugin: {
+    <NextCtx = {}, NextInput = {}>(
       plugin: Plugin<
         Ctx,
         TEnrich,
-        [I] extends [void | undefined] ? TEnrich : Prettify<I & TEnrich>,
+        MergedInput<I, TEnrich, TInputAdd>,
         NextCtx,
         TMeta,
-        string
+        string,
+        NextInput
       >,
     ): typeof plugin;
     <ExpectedInput = unknown>(
       ...args: []
-    ): <NextCtx = Ctx>(
+    ): <NextCtx = {}, NextInput = {}>(
       plugin: Plugin<
         Ctx,
         TEnrich,
@@ -795,7 +1036,8 @@ export interface ProcedureInstance<
           : Prettify<I & TEnrich>,
         NextCtx,
         TMeta,
-        string
+        string,
+        NextInput
       >,
     ) => typeof plugin;
   };
@@ -824,17 +1066,20 @@ export interface ProcedureInstance<
    * const [user, error] = await createUser({ name: "Alice" });
    * ```
    */
-  mutation: <T, P extends unknown[]>(
+  mutation: <
+    T extends MaybePromise<RegisteredMutationResponse>,
+    P extends unknown[],
+  >(
     handler: (
       opts: {
         ctx: Prettify<
           MergeMeta<Ctx, BaseContext<TMeta, TName>> &
             ExtraCtx<
               MergeMeta<Ctx, BaseContext<TMeta, TName>>,
-              [I] extends [void] ? TEnrich : Prettify<I & TEnrich>
+              MergedInput<I, TEnrich, TInputAdd>
             >
         >;
-        input: [I] extends [void | undefined] ? TEnrich : Prettify<I & TEnrich>;
+        input: MergedInput<I, TEnrich, TInputAdd>;
       },
       ...args: P
     ) => T,
@@ -874,21 +1119,17 @@ export interface ProcedureInstance<
    * const [user, error] = await getUser({ id: "123" });
    * ```
    */
-  query: <T, P extends unknown[]>(
+  query: <T extends MaybePromise<RegisteredQueryResponse>, P extends unknown[]>(
     handler: (
       opts: {
         ctx: Prettify<
           MergeMeta<Ctx, BaseContext<TMeta, TName>> &
             ExtraCtx<
               MergeMeta<Ctx, BaseContext<TMeta, TName>>,
-              [I] extends [void | undefined]
-                ? Prettify<TEnrich & ExtraInput>
-                : Prettify<I & TEnrich & ExtraInput>
+              Prettify<MergedInput<I, TEnrich, TInputAdd> & ExtraInput>
             >
         >;
-        input: [I] extends [void | undefined]
-          ? Prettify<TEnrich & ExtraInput>
-          : Prettify<I & TEnrich & ExtraInput>;
+        input: Prettify<MergedInput<I, TEnrich, TInputAdd> & ExtraInput>;
       },
       ...args: P
     ) => T,
@@ -934,10 +1175,10 @@ export interface ProcedureInstance<
           MergeMeta<Ctx, BaseContext<TMeta, TName>> &
             ExtraCtx<
               MergeMeta<Ctx, BaseContext<TMeta, TName>>,
-              [I] extends [void | undefined] ? TEnrich : Prettify<I & TEnrich>
+              MergedInput<I, TEnrich, TInputAdd>
             >
         >;
-        input: [I] extends [void | undefined] ? TEnrich : Prettify<I & TEnrich>;
+        input: MergedInput<I, TEnrich, TInputAdd>;
       },
       ...args: P
     ) => AsyncIterable<SSEEvent<O>> | Iterable<SSEEvent<O>>,
@@ -987,12 +1228,10 @@ export interface ProcedureInstance<
           MergeMeta<Ctx, BaseContext<TMeta, TName>> &
             ExtraCtx<
               MergeMeta<Ctx, BaseContext<TMeta, TName>>,
-              [I] extends [void | undefined] ? TEnrich : Prettify<I & TEnrich>
+              MergedInput<I, TEnrich, TInputAdd>
             >
         >;
-        input: [I] extends [void | undefined]
-          ? Prettify<TEnrich & ExtraInput>
-          : Prettify<I & TEnrich & ExtraInput>;
+        input: Prettify<MergedInput<I, TEnrich, TInputAdd> & ExtraInput>;
       },
       req: Request,
       options: any,
@@ -1025,10 +1264,10 @@ export interface ProcedureInstance<
           MergeMeta<Ctx, BaseContext<TMeta, TName>> &
             ExtraCtx<
               MergeMeta<Ctx, BaseContext<TMeta, TName>>,
-              [I] extends [void | undefined] ? TEnrich : Prettify<I & TEnrich>
+              MergedInput<I, TEnrich, TInputAdd>
             >
         >;
-        input: [I] extends [void | undefined] ? TEnrich : Prettify<I & TEnrich>;
+        input: MergedInput<I, TEnrich, TInputAdd>;
         send: <TEvent extends WSEvent = WSEvent>(event: TEvent) => void;
         broadcast: <TEvent extends WSEvent = WSEvent>(event: TEvent) => void;
         onMessage: <T = any>(cb: (data: T) => void) => void;
@@ -1073,7 +1312,55 @@ export interface ProcedureInstance<
    * });
    * ```
    */
-  extend: <NextCtx = Ctx, NextEnrich = TEnrich, NextMeta = unknown>(
+  // extend: <NextCtx = Ctx, NextEnrich = TEnrich, NextMeta = unknown>(
+  //   config: Omit<
+  //     Partial<
+  //       ProcedureProps<Ctx, TEnrich, GIM, NextMeta, MergeMeta<TMeta, NextMeta>>
+  //     >,
+  //     "createContext" | "enrichInput" | "middlewares" | "plugins"
+  //   > &
+  //     ProcedureExtensionConfig<
+  //       Ctx,
+  //       TEnrich,
+  //       NextCtx,
+  //       NextEnrich,
+  //       TMeta,
+  //       NextMeta
+  //     >,
+  // ) => ProcedureInstance<
+  //   NextCtx,
+  //   NextEnrich,
+  //   MergeMeta<TMeta, NextMeta>,
+  //   I,
+  //   ICtx,
+  //   GIM,
+  //   TName,
+  //   TMocked
+  // , TInputAdd>;
+
+  extend: <
+    NextCtx = Ctx,
+    NextEnrich = TEnrich,
+    NextMeta = unknown,
+    const TMiddlewares extends readonly RootMiddleware<
+      NoInfer<NextCtx>,
+      Prettify<NoInfer<NextEnrich> & TInputAdd>,
+      MergeMeta<TMeta, NoInfer<NextMeta>>
+    >[] = readonly RootMiddleware<
+      NoInfer<NextCtx>,
+      Prettify<NoInfer<NextEnrich> & TInputAdd>,
+      MergeMeta<TMeta, NoInfer<NextMeta>>
+    >[],
+    const TPlugins extends readonly RootPlugin<
+      NoInfer<NextCtx>,
+      Prettify<NoInfer<NextEnrich> & TInputAdd>,
+      MergeMeta<TMeta, NoInfer<NextMeta>>
+    >[] = readonly RootPlugin<
+      NoInfer<NextCtx>,
+      Prettify<NoInfer<NextEnrich> & TInputAdd>,
+      MergeMeta<TMeta, NoInfer<NextMeta>>
+    >[],
+  >(
     config: Omit<
       Partial<
         ProcedureProps<Ctx, TEnrich, GIM, NextMeta, MergeMeta<TMeta, NextMeta>>
@@ -1086,17 +1373,20 @@ export interface ProcedureInstance<
         NextCtx,
         NextEnrich,
         TMeta,
-        NextMeta
+        NextMeta,
+        TMiddlewares,
+        TPlugins
       >,
   ) => ProcedureInstance<
-    NextCtx,
+    MergedRootCtx<NextCtx, TMiddlewares, TPlugins>,
     NextEnrich,
     MergeMeta<TMeta, NextMeta>,
     I,
     ICtx,
     GIM,
     TName,
-    TMocked
+    TMocked,
+    MergeInput<TInputAdd, MergedRootInput<TMiddlewares, TPlugins>>
   >;
 
   // Context
@@ -1116,13 +1406,55 @@ export interface ProcedureInstance<
    * import { procedure } from "../rpc";
    *
    * export async function getAllCustomers() {
-   *   const ctx = procedure.context; // fully typed!
+   *   const ctx = procedure.context(); // fully typed!
    *   return db.customer.findMany({ where: { companyId: ctx.company.id } });
    * }
    * ```
    */
-  readonly context: MergeMeta<Ctx, BaseContext<TMeta, TName>>;
+  readonly context: () => MergeMeta<Ctx, BaseContext<TMeta, TName>>;
 }
+
+// export type ProcedureExtensionConfig<
+//   TCtx,
+//   TEnrich,
+//   TNextCtx,
+//   TNextEnrich,
+//   TMeta extends Record<string, any> = {},
+//   TNextMeta = unknown,
+// > = {
+//   createContext?: (
+//     ctx: MergeMeta<TCtx, BaseContext<MergeMeta<TMeta, TNextMeta>>>,
+//     req: Request,
+//     context: any,
+//   ) => MaybePromise<ContextResult<TNextCtx>>;
+//   enrichInput?: (
+//     options: {
+//       previous: TEnrich;
+//       ctx: MergeMeta<
+//         Prettify<TCtx & NoInfer<TNextCtx>>,
+//         BaseContext<MergeMeta<TMeta, NoInfer<TNextMeta>>>
+//       >;
+//     },
+//     req: Request,
+//     context: any,
+//   ) => MaybePromise<TNextEnrich>;
+//   middlewares?: RootMiddleware<
+//     MergeMeta<
+//       Prettify<TCtx & NoInfer<TNextCtx>>,
+//       BaseContext<MergeMeta<TMeta, NoInfer<TNextMeta>>>
+//     >,
+//     NoInfer<TNextEnrich>,
+//     MergeMeta<TMeta, NoInfer<TNextMeta>>
+//   >[];
+//   plugins?: RootPlugin<
+//     MergeMeta<
+//       Prettify<TCtx & NoInfer<TNextCtx>>,
+//       PlusMeta<MergeMeta<TMeta, NoInfer<TNextMeta>>>
+//     >,
+//     NoInfer<TNextEnrich>,
+//     MergeMeta<TMeta, NoInfer<TNextMeta>>
+//   >[];
+// };
 
 export type ProcedureExtensionConfig<
   TCtx,
@@ -1131,6 +1463,16 @@ export type ProcedureExtensionConfig<
   TNextEnrich,
   TMeta extends Record<string, any> = {},
   TNextMeta = unknown,
+  TMiddlewares = readonly RootMiddleware<
+    TCtx & NoInfer<TNextCtx>,
+    NoInfer<TNextEnrich>,
+    MergeMeta<TMeta, NoInfer<TNextMeta>>
+  >[],
+  TPlugins = readonly RootPlugin<
+    TCtx & NoInfer<TNextCtx>,
+    NoInfer<TNextEnrich>,
+    MergeMeta<TMeta, NoInfer<TNextMeta>>
+  >[],
 > = {
   createContext?: (
     ctx: MergeMeta<TCtx, BaseContext<MergeMeta<TMeta, TNextMeta>>>,
@@ -1141,26 +1483,15 @@ export type ProcedureExtensionConfig<
     options: {
       previous: TEnrich;
       ctx: MergeMeta<
-        Prettify<TCtx & TNextCtx>,
-        BaseContext<MergeMeta<TMeta, TNextMeta>>
+        Prettify<TCtx & NoInfer<TNextCtx>>,
+        BaseContext<MergeMeta<TMeta, NoInfer<TNextMeta>>>
       >;
     },
     req: Request,
     context: any,
   ) => MaybePromise<TNextEnrich>;
-  middlewares?: RootMiddleware<
-    MergeMeta<
-      Prettify<TCtx & TNextCtx>,
-      BaseContext<MergeMeta<TMeta, TNextMeta>>
-    >,
-    NoInfer<TNextEnrich>,
-    MergeMeta<TMeta, TNextMeta>
-  >[];
-  plugins?: RootPlugin<
-    MergeMeta<Prettify<TCtx & TNextCtx>, PlusMeta<MergeMeta<TMeta, TNextMeta>>>,
-    NoInfer<TNextEnrich>,
-    MergeMeta<TMeta, TNextMeta>
-  >[];
+  middlewares?: TMiddlewares;
+  plugins?: TPlugins;
 };
 
 /**
@@ -1384,13 +1715,14 @@ export type InferContext<T> =
     any,
     any,
     infer Name,
-    any
+    any,
+    infer TInputAdd
   >
     ? Prettify<
         MergeMeta<Ctx, BaseContext<Meta, Name>> &
           ExtraCtx<
             MergeMeta<Ctx, BaseContext<Meta, Name>>,
-            [I] extends [void] ? TEnrich : Prettify<I & TEnrich>
+            MergedInput<I, TEnrich, TInputAdd>
           >
       >
     : unknown;
@@ -1410,11 +1742,10 @@ export type InferInput<T> =
     any,
     any,
     any,
-    any
+    any,
+    infer TInputAdd
   >
-    ? [I] extends [void]
-      ? TEnrich
-      : Prettify<I & TEnrich>
+    ? MergedInput<I, TEnrich, TInputAdd>
     : unknown;
 
 /**
